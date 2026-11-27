@@ -42,6 +42,10 @@ class SavedWindow(_SavedWindowKeys, total=False):
     # Written since 2026-10-17, and only for a window in a group.
     group_position: int
     shown_in_group: bool
+    scrolling_column: int
+    scrolling_row: int
+    scrolling_width: float
+    scrolling_last: bool
 
 
 # The checks of what may be replayed (relaunch, proc.is_host_process) the saver applied. Raised
@@ -104,6 +108,7 @@ class SaveScheduler:
 def snapshot_windows() -> list[SavedWindow]:
     clients = list(hypr.get_managed_clients().values())
     seats = find_group_seats(clients)
+    scrolling = hypr.get_scrolling_seats() if any(not c.get("floating") for c in clients) else {}
     layout = hypr.get_monitor_layout()
     sessions = write_kitty_sessions(clients)
     windows: list[SavedWindow] = []
@@ -122,7 +127,14 @@ def snapshot_windows() -> list[SavedWindow]:
         # leave the browser unlaunched.
         if once:
             launched.add(pid)
-        windows.append(build_window_entry(client, cmd, spawn, seats.get(client.get("address", "")), layout))
+        entry = build_window_entry(client, cmd, spawn, seats.get(client.get("address", "")), layout)
+        scrolling_seat = scrolling.get(client.get("address", ""))
+        if scrolling_seat is not None and not client.get("floating"):
+            entry["scrolling_column"] = scrolling_seat.column
+            entry["scrolling_row"] = scrolling_seat.row
+            entry["scrolling_width"] = scrolling_seat.width
+            entry["scrolling_last"] = scrolling_seat.last
+        windows.append(entry)
     return windows
 
 
