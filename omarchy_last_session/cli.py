@@ -37,9 +37,10 @@ MENU_ICON = "󰁯"
 # Omarchy's own menu, under OMARCHY_PATH or the path Omarchy itself falls back to.
 OMARCHY_MENU = "default/omarchy/omarchy-menu.jsonc"
 OMARCHY_DEFAULT_PATH = "/usr/share/omarchy"
-# What Omarchy's Logout, Reboot and Shutdown rows run. The rows are found by these,
-# since their ids, icons and labels are Omarchy's to change.
-POWER_COMMANDS = ("omarchy-system-logout", "omarchy-system-reboot", "omarchy-system-shutdown")
+# What Omarchy's Logout, Reboot and Shutdown rows run. The rows are found by it,
+# since their ids, icons and labels are Omarchy's to change. Omarchy 4.5.0 turned
+# omarchy-system-<verb> into omarchy-system <verb>; both match, so `menu` works on either.
+POWER_ACTION = re.compile(r"omarchy-system[ -](logout|reboot|shutdown)")
 # Passed by Service.qml: the shell runs restore at every start, so only that run
 # is held to once per Hyprland session.
 LOGIN_OPTION = "--login"
@@ -95,7 +96,7 @@ def run_menu() -> int:
         warn(f"could not read Omarchy's menu {path}: {e}")
         return 1
     if not power_rows:
-        warn(f"no row in Omarchy's menu {path} runs {', '.join(POWER_COMMANDS)}")
+        warn(f"no row in Omarchy's menu {path} runs omarchy-system logout, reboot or shutdown")
         return 1
     print(render_menu_rows(tilde(PLUGIN_DIR), power_rows), end="")
     return 0
@@ -112,7 +113,10 @@ def read_power_rows(path: str) -> dict[str, dict[str, object]]:
     power_rows: dict[str, dict[str, object]] = {}
     for row_id, value in rows.items():
         row = as_json_object(value)
-        if row is not None and row.get("action") in POWER_COMMANDS:
+        if row is None:
+            continue
+        action = row.get("action")
+        if isinstance(action, str) and POWER_ACTION.fullmatch(action):
             power_rows[row_id] = row
     return power_rows
 
