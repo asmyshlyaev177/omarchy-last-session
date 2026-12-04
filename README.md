@@ -159,6 +159,7 @@ journalctl --user -t omarchy-shell -b | grep omarchy-last-session
 | A window did not come back | the log names it |
 | A browser window did not come back, and the log says the browser reopened its others | the browser forgot it, because Omarchy closed it before the browser quit. The rows under [Let apps save before the power goes](#let-apps-save-before-the-power-goes) prevent that |
 | The power menu shows `system.shutdown` with no icon, in place of Shutdown, or a power row looks different from Omarchy's own | the rows in your menu file came from an older version of the plugin, or of Omarchy. Print them again with `menu` and replace the old ones, as under [Let apps save before the power goes](#let-apps-save-before-the-power-goes) |
+| Logout, Reboot or Shutdown closes the browser and VS Code but leaves the session running | the rows in your menu file came from before Omarchy 4.5.0, and run `omarchy-system-logout` and the like, which 4.5.0 replaced with `omarchy-system logout`. Print them again with `menu` and replace the old ones |
 | Is the plugin running? | `omarchy plugin list --json \| jq '.[] \| select(.id == "io.github.asmyshlyaev177.last-session")'` |
 
 All four files live in `~/.local/state/omarchy-last-session`.

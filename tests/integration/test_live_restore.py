@@ -906,8 +906,11 @@ class LiveRestore(unittest.TestCase):
         c.dispatch("hl.dsp.focus({ workspace = 1 })")
         opened = c.open_windows("chromium", count=2)
         stray = next(w for w in opened if c.window(w)["title"].startswith("tab 2"))
-        c.dispatch(f"hl.dsp.window.move({{ workspace = 2, follow = false, window = {address(stray)} }})")
-        wait_for(lambda: c.window(stray)["workspace"]["id"] == 2, "the second window to reach workspace 2")
+        other = c.shown_workspaces()["MON-B"]
+        c.dispatch(
+            f"hl.dsp.window.move({{ workspace = {other}, follow = false, window = {address(stray)} }})"
+        )
+        wait_for(lambda: c.window(stray)["workspace"]["name"] == other, "the second window to reach MON-B")
 
         saved = self.snapshot("shutdown", "state")
         before = tabs_by_monitor(saved)
@@ -931,6 +934,7 @@ class LiveRestore(unittest.TestCase):
         titles arrive after the page, as the real sites' do."""
         c = self.comp
         c.boot(MONITORS)
+        other = int(c.shown_workspaces()["MON-B"])
         self.write_browser_pages()
 
         def open_page(name):
@@ -944,7 +948,7 @@ class LiveRestore(unittest.TestCase):
         # workspace 3 is created on the focused monitor, MON-A
         c.dispatch("hl.dsp.focus({ workspace = 3 })")
         open_page("dashboard.html")
-        c.dispatch("hl.dsp.focus({ workspace = 2 })")
+        c.dispatch(f"hl.dsp.focus({{ workspace = {other} }})")
         news = open_page("home.html")
         c.dispatch(f"hl.dsp.window.close({{ window = {address(blank)} }})")
         wait_for(
@@ -955,7 +959,7 @@ class LiveRestore(unittest.TestCase):
 
         saved = self.snapshot("save", "state")
         before = browser_windows(saved)
-        self.assertEqual(before, {"trade": (1, "MON-A"), "dashboard": (3, "MON-A"), "news": (2, "MON-B")})
+        self.assertEqual(before, {"trade": (1, "MON-A"), "dashboard": (3, "MON-A"), "news": (other, "MON-B")})
         wait_for(lambda: c.window(news)["title"].startswith("Brent oil"), "the news window to move on")
         wait_for(
             lambda: self.has_chromium_saved(("trade.html", "dashboard.html", "article.html")),
@@ -1287,7 +1291,7 @@ class LiveRestore(unittest.TestCase):
         of their own to go, so they must land on the one that is left rather
         than off the side of it, where no bind can reach them."""
         self.comp.boot(MONITORS)
-        self.comp.dispatch("hl.dsp.focus({ workspace = 2 })")
+        self.comp.dispatch("hl.dsp.focus({ monitor = 'MON-B' })")
         self.comp.open_window("foot --app-id=notes")
         calc = self.comp.open_window("foot --app-id=calc")
         target = address(calc)
@@ -1318,24 +1322,23 @@ class LiveRestore(unittest.TestCase):
         Workspace 4 and the named Home are out of sight behind the ones each monitor shows."""
         c = self.comp
         c.boot(DOCKED)
-        for number in (1, 2, 3):
-            c.dispatch(f"hl.dsp.focus({{ workspace = {number} }})")
-            c.open_window(f"foot --app-id=shown{number}")
+        shown = c.shown_workspaces()
+        for monitor in DOCKED:
+            c.dispatch(f"hl.dsp.focus({{ monitor = '{monitor}' }})")
+            c.open_window(f"foot --app-id=shown-{monitor}")
         # The workspace is made on the monitor focused when the window maps.
-        for shown, cls, hidden in ((2, "behind", "4"), (3, "named", "name:Home")):
-            c.dispatch(f"hl.dsp.focus({{ workspace = {shown} }})")
+        for monitor, cls, hidden in (("DP-9", "behind", "4"), ("HDMI-A-1", "named", "name:Home")):
+            c.dispatch(f"hl.dsp.focus({{ monitor = '{monitor}' }})")
             c.dispatch(f"hl.dsp.exec_cmd([[foot --app-id={cls}]], {{ workspace = '{hidden} silent' }})")
             wait_for(lambda cls=cls: cls in c.window_places(), f"{cls} to map")
-        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        c.dispatch("hl.dsp.focus({ monitor = 'eDP-1' })")
         before = (c.shown_workspaces(), c.window_places())
         self.assertEqual(
             before,
             (
-                {"eDP-1": "1", "DP-9": "2", "HDMI-A-1": "3"},
+                shown,
                 {
-                    "shown1": ("1", "eDP-1"),
-                    "shown2": ("2", "DP-9"),
-                    "shown3": ("3", "HDMI-A-1"),
+                    **{f"shown-{monitor}": (shown[monitor], monitor) for monitor in DOCKED},
                     "behind": ("4", "DP-9"),
                     "named": ("Home", "HDMI-A-1"),
                 },
@@ -1350,23 +1353,30 @@ class LiveRestore(unittest.TestCase):
         self.assertEqual((c.shown_workspaces(), c.window_places()), before, c.requests())
 
     def test_two_monitors_that_traded_workspaces_each_show_their_own_again(self):
-        """Every login gives eDP-1 workspace 1 and DP-9 workspace 2. Saved the other way
-        round, moving 1 onto DP-9 left eDP-1 on a new empty workspace, and 2 arrived
-        behind it: the laptop screen came back with no windows (2026-09-26)."""
+        """Every login gives eDP-1 and DP-9 the same workspaces, 1 and 2 (11 under Omarchy's
+        per-monitor workspaces). Saved the other way round, moving 1 onto DP-9 left eDP-1 on a
+        new empty workspace, and 2 arrived behind it: the laptop screen came back with no
+        windows (2026-09-26)."""
         c = self.comp
         c.boot(DOCKED)
-        for number in (1, 2, 3):
-            c.dispatch(f"hl.dsp.focus({{ workspace = {number} }})")
-            c.open_window(f"foot --app-id=shown{number}")
-        c.dispatch("hl.dsp.workspace.move({ workspace = '1', monitor = 'DP-9' })")
-        c.dispatch("hl.dsp.workspace.move({ workspace = '2', monitor = 'eDP-1' })")
-        c.dispatch("hl.dsp.focus({ workspace = 2 })")
+        shown = c.shown_workspaces()
+        laptop, dock, hdmi = (shown[monitor] for monitor in DOCKED)
+        for monitor in DOCKED:
+            c.dispatch(f"hl.dsp.focus({{ monitor = '{monitor}' }})")
+            c.open_window(f"foot --app-id=shown-{monitor}")
+        c.dispatch(f"hl.dsp.workspace.move({{ workspace = '{laptop}', monitor = 'DP-9' }})")
+        c.dispatch(f"hl.dsp.workspace.move({{ workspace = '{dock}', monitor = 'eDP-1' }})")
+        c.dispatch(f"hl.dsp.focus({{ workspace = {dock} }})")
         before = (c.shown_workspaces(), c.window_places())
         self.assertEqual(
             before,
             (
-                {"eDP-1": "2", "DP-9": "1", "HDMI-A-1": "3"},
-                {"shown1": ("1", "DP-9"), "shown2": ("2", "eDP-1"), "shown3": ("3", "HDMI-A-1")},
+                {"eDP-1": dock, "DP-9": laptop, "HDMI-A-1": hdmi},
+                {
+                    "shown-eDP-1": (laptop, "DP-9"),
+                    "shown-DP-9": (dock, "eDP-1"),
+                    "shown-HDMI-A-1": (hdmi, "HDMI-A-1"),
+                },
             ),
         )
         self.snapshot("shutdown", "state")

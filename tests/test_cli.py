@@ -191,18 +191,20 @@ const after = model.mergeMenuSources(own, rows).items;
 const replaced = rows.filter((row) => before[row.id]).map((row) => [row.id, [before[row.id], after[row.id]]]);
 console.log(JSON.stringify(Object.fromEntries(replaced)));
 """
-# The power rows and their neighbours in Omarchy 4.0.4's menu, written the way it
+# The power rows and their neighbours in Omarchy 4.5.0's menu, written the way it
 # writes them, with comment lines and trailing commas.
 OMARCHY_MENU = """{
   // Omarchy menu definition.
   "system": {"icon":"","label":"System","aliases":["power-menu"]},
   "system.lock": {"icon":"","label":"Lock","action":"omarchy-system-lock"},
 
-  "system.logout": {"icon":"󰍃","label":"Logout","action":"omarchy-system-logout"},
-  "system.reboot": {"icon":"󰜉","label":"Reboot","action":"omarchy-system-reboot"},
-  "system.shutdown": {"icon":"󰐥","label":"Shutdown","action":"omarchy-system-shutdown"},
+  "system.logout": {"icon":"󰍃","label":"Logout","action":"omarchy-system logout"},
+  "system.reboot": {"icon":"󰜉","label":"Reboot","action":"omarchy-system reboot"},
+  "system.shutdown": {"icon":"󰐥","label":"Shutdown","action":"omarchy-system shutdown"},
 }
 """
+# Before 4.5.0 each power action was a command of its own.
+OMARCHY_4_0_MENU = OMARCHY_MENU.replace("omarchy-system ", "omarchy-system-")
 
 
 class MenuRows(ConfigFileCase):
@@ -258,14 +260,32 @@ class MenuRows(ConfigFileCase):
     def test_the_power_rows_power_off_with_or_without_the_plugin(self):
         for power in ("logout", "reboot", "shutdown"):
             action = self.rows()[f"system.{power}"]["action"]
+            self.assertEqual(action, self.power_action(f"omarchy-system {power}"))
+
+    def test_the_power_rows_of_omarchy_before_4_5_run_their_own_commands(self):
+        self.write_omarchy_menu(OMARCHY_4_0_MENU)
+        for power in ("logout", "reboot", "shutdown"):
+            action = self.rows()[f"system.{power}"]["action"]
             self.assertEqual(action, self.power_action(f"omarchy-system-{power}"))
+
+    def test_rows_that_only_resemble_a_power_command_are_left_alone(self):
+        """Matched whole: a row that runs something else after the command is not Omarchy's."""
+        lookalikes = {
+            "a.suspend": "omarchy-system suspend",
+            "a.chained": "omarchy-system logout; rm -rf ~/x",
+            "a.prefixed": "echo omarchy-system reboot",
+            "a.other": "omarchy-systemXshutdown",
+        }
+        rows = {row_id: {"label": row_id, "action": action} for row_id, action in lookalikes.items()}
+        self.write_omarchy_menu(json.dumps(rows))
+        self.assertEqual(cli.read_power_rows(self.omarchy_menu), {})
 
     def test_a_power_row_is_found_by_its_command_and_keeps_every_field_but_the_action(self):
         """A row that left out the icon and label showed as "system.shutdown" with no icon."""
         own = {"icon": "x", "label": "Power off", "description": "Ends the session", "when": "true"}
-        self.write_omarchy_menu(json.dumps({"power.off": {**own, "action": "omarchy-system-shutdown"}}))
+        self.write_omarchy_menu(json.dumps({"power.off": {**own, "action": "omarchy-system shutdown"}}))
         row = self.rows()["power.off"]
-        self.assertEqual(row.pop("action"), self.power_action("omarchy-system-shutdown"))
+        self.assertEqual(row.pop("action"), self.power_action("omarchy-system shutdown"))
         self.assertEqual(row, own)
 
     @unittest.skipUnless(
@@ -282,7 +302,7 @@ class MenuRows(ConfigFileCase):
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         replaced = json.loads(done.stdout)
-        self.assertEqual(len(replaced), len(cli.POWER_COMMANDS), replaced)
+        self.assertEqual(len(replaced), 3, replaced)
         for row_id, (own, merged) in replaced.items():
             del own["action"], merged["action"]
             self.assertEqual(merged, own, row_id)
@@ -297,7 +317,7 @@ class MenuRows(ConfigFileCase):
         self.assertEqual(self.bash(present["setup.config.last-session"]["when"]).returncode, 0)
         self.assertNotEqual(self.bash(gone["setup.config.last-session"]["when"]).returncode, 0)
         for rows, expected in ((present, "shutdown\npowered off\n"), (gone, "powered off\n")):
-            action = rows["system.logout"]["action"].replace("omarchy-system-logout", "echo powered off")
+            action = rows["system.logout"]["action"].replace("omarchy-system logout", "echo powered off")
             done = self.bash(action)
             self.assertEqual((done.stdout, done.stderr), (expected, ""))
 

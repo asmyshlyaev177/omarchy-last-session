@@ -40,6 +40,12 @@ class Save(StateDirCase):
         self.save_with([client("hyprland-dialog"), client("foot")])
         self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
 
+    def test_a_workspace_is_saved_as_its_number_and_name(self):
+        """Hyprland 0.57 adds the workspace's address and type, which a reboot makes meaningless."""
+        workspace = {"address": "1", "id": 3, "type": "normal", "name": "Home"}
+        self.save_with([client("foot", workspace=workspace)])
+        self.assertEqual([w["workspace"] for w in self.read_session()], [{"id": 3, "name": "Home"}])
+
     def test_excluded_class_is_not_saved(self):
         with mock.patch.object(config, "EXCLUDE_CLASSES", {"jobbot-search"}):
             self.save_with([client("jobbot-search")])

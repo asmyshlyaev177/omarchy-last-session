@@ -153,7 +153,9 @@ def build_window_entry(
     entry: SavedWindow = {
         "class": client["class"],
         "title": client.get("title", ""),
-        "workspace": client["workspace"],
+        # Only what names it: Hyprland 0.57 adds the workspace's address and type, which
+        # a reboot makes meaningless. The defaults are format_workspace_selector's own.
+        "workspace": {"id": client["workspace"].get("id", 0), "name": client["workspace"].get("name", "")},
         "at": client["at"],
         "size": client["size"],
         "floating": client.get("floating", False),

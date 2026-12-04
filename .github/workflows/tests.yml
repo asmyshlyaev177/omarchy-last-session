@@ -19,10 +19,10 @@ jobs:
         python: ['3.9', '3.13']
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python3 -m unittest discover -s tests -v
+      # setup-python has no 3.9 for Ubuntu 26.04 (ubuntu-latest since late 2026); uv's
+      # standalone builds run on any runner, and match the local recipe in development_notes.md.
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run --no-project --python ${{ matrix.python }} python -m unittest discover -s tests -v
 
   types:
     runs-on: ubuntu-latest
