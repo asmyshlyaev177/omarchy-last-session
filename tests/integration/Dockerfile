@@ -13,9 +13,12 @@
 # Flatpak, with the bubblewrap it pulls in, runs the app make-test-flatpak.sh builds offline.
 FROM docker.io/library/archlinux:latest
 
+# labwc 0.20.3 ships cap_sys_nice=ep, which rootless podman cannot grant, so its exec
+# fails with EPERM. The tests' parent compositor has no use for realtime priority.
 RUN pacman -Syu --noconfirm --needed hyprland labwc foot kitty ttf-dejavu mesa python chromium flatpak \
         qemu-base virtme-ng linux \
-    && pacman -Scc --noconfirm
+    && pacman -Scc --noconfirm \
+    && setcap -r /usr/bin/labwc
 
 # Hyprland refuses to run as root, and the tests are owned by uid 1000 on the host.
 RUN useradd -m -u 1000 tester
