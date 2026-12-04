@@ -289,7 +289,6 @@ LAST_RESTORE_FILE: str
 RESTORED_INSTANCE_FILE: str
 KITTY_SESSION_FILE: str
 KITTY_SESSION_GLOB: str
-LAUNCH_FILE: str
 EXCLUDE_CLASSES: frozenset[str]
 TUI_PROGRAMS: frozenset[str]
 SHELLS: frozenset[str]
@@ -311,7 +310,7 @@ def apply(settings: Settings) -> None:
     global KITTY_SESSION_FILE, KITTY_SESSION_GLOB, EXCLUDE_CLASSES, TUI_PROGRAMS, SHELLS
     global TERMINALS, CHROMIUM_BROWSERS, RESTORE_FLAGS, SESSION_KEEPING_CLASSES, SINGLE_INSTANCE_CLASSES
     global SETTLE_DELAY, SAVE_INTERVAL, SWEEP_TIMEOUT, TITLE_SETTLE, MAX_PREEXISTING_WINDOWS
-    global RESTORED_INSTANCE_FILE, LAUNCH_FILE
+    global RESTORED_INSTANCE_FILE
     # A relative path is taken from home, so every command resolves it alike whatever its cwd.
     state_dir = os.path.expanduser(settings["state_dir"])
     STATE_DIR = os.path.join(HOME, state_dir) if state_dir else DEFAULT_STATE_DIR
@@ -323,8 +322,6 @@ def apply(settings: Settings) -> None:
     LAST_RESTORE_FILE = os.path.join(STATE_DIR, "last-restore.json")
     KITTY_SESSION_FILE = os.path.join(STATE_DIR, "kitty-{pid}.session")
     KITTY_SESSION_GLOB = os.path.join(STATE_DIR, "kitty-*.session")
-    # The command being launched, for the length of one dispatch.
-    LAUNCH_FILE = os.path.join(STATE_DIR, "launch.cmd")
     EXCLUDE_CLASSES = BUILTIN_EXCLUDE_CLASSES | frozenset(settings["exclude"])
     TUI_PROGRAMS = frozenset(settings["tui_programs"])
     SHELLS = frozenset(settings["shells"])

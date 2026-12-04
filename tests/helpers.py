@@ -10,6 +10,7 @@ import io
 import itertools
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -225,7 +226,6 @@ class StateDirCase(unittest.TestCase):
         self.patch(config, "RESTORED_INSTANCE_FILE", self.restored_instance)
         self.patch(config, "KITTY_SESSION_FILE", os.path.join(path, "kitty-{pid}.session"))
         self.patch(config, "KITTY_SESSION_GLOB", os.path.join(path, "kitty-*.session"))
-        self.patch(config, "LAUNCH_FILE", os.path.join(path, "launch.cmd"))
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -251,13 +251,16 @@ class StateDirCase(unittest.TestCase):
             return session.save_session()
 
 
+LAUNCH_READ = re.compile(r"io\.open\('([^'\\]*)'\):read\('a'\)")
+
+
 def read_launch_file(lua):
-    """A launch as Hyprland runs it: the command it reads from the launch file in place of the read."""
-    read = f"io.open({hypr.quote_lua(config.LAUNCH_FILE)}):read('a')"
-    if read not in lua:
+    """A launch as Hyprland runs it: the command it reads from the named file in place of the read."""
+    read = LAUNCH_READ.search(lua)
+    if read is None:
         return lua
-    with open(config.LAUNCH_FILE, encoding="utf-8") as f:
-        return lua.replace(read, f"[[{f.read()}]]")
+    with open(read.group(1), encoding="utf-8") as f:
+        return lua.replace(read.group(0), f"[[{f.read()}]]")
 
 
 class RestoreHarness(StateDirCase):

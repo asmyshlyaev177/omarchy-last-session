@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import stat
+import tempfile
 import time
 from typing import NamedTuple, Optional, TextIO, TypedDict
 
@@ -237,6 +238,19 @@ def write_private(path: str, text: str) -> None:
     """Replaces a state file atomically with one of mode 0600."""
     ensure_private_state_dir()
     files.replace_file(path, text, 0o600)
+
+
+def create_private(prefix: str, suffix: str, text: str) -> str:
+    """A new state file of mode 0600, under a name mkstemp makes that no other run holds."""
+    ensure_private_state_dir()
+    fd, path = tempfile.mkstemp(dir=config.STATE_DIR, prefix=prefix, suffix=suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    except BaseException:
+        os.unlink(path)
+        raise
+    return path
 
 
 def open_private(path: str) -> TextIO:

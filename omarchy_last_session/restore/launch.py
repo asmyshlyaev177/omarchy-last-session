@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import time
 
 from omarchy_last_session import chromium, config, hypr, log, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
+
+# Every launch has a file of its own, so concurrent restores never read or remove another's command.
+LAUNCH_PREFIX, LAUNCH_SUFFIX = "launch.", ".cmd"
+# A dispatch gives up within hyprctl's 10 s timeout, so an older file is a crashed run's leftover.
+STALE_LAUNCH_AGE = 60
 
 
 def sort_for_launch(windows: list[SavedWindow]) -> list[SavedWindow]:
@@ -31,6 +37,7 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
     web app of a browser still starting: launched first, it would start the
     browser without --restore-last-session, and Chromium ignores that flag once
     it is running, opening a new tab instead of the session."""
+    remove_stale_launch_files()
     starting: set[str] = set()
     for win in windows:
         if not win["spawn"]:
@@ -51,16 +58,25 @@ def exec_saved_command(cmd: str, rules: str) -> bool:
     """The compositor reads the command from an owner-only file, so it is in no request:
     hyprctl's arguments are readable by every user, and Hyprland's errors quote the Lua."""
     try:
-        session.write_private(config.LAUNCH_FILE, cmd)
+        path = session.create_private(LAUNCH_PREFIX, LAUNCH_SUFFIX, cmd)
     except OSError as e:
         # Never in the Lua instead: that is the leak the file exists to prevent.
-        warn(f"cannot write {config.LAUNCH_FILE}, so a window is not launched: {e}")
+        warn(f"cannot write a launch file in {config.STATE_DIR}, so a window is not launched: {e}")
         return False
     try:
-        lua_path = hypr.quote_lua(config.LAUNCH_FILE)
-        return hypr.dispatch(f"hl.dsp.exec_cmd(io.open({lua_path}):read('a'), {rules})")
+        return hypr.dispatch(f"hl.dsp.exec_cmd(io.open({hypr.quote_lua(path)}):read('a'), {rules})")
     finally:
-        os.unlink(config.LAUNCH_FILE)
+        os.unlink(path)
+
+
+def remove_stale_launch_files() -> None:
+    cutoff = time.time() - STALE_LAUNCH_AGE
+    for path in glob.glob(os.path.join(glob.escape(config.STATE_DIR), f"{LAUNCH_PREFIX}*{LAUNCH_SUFFIX}")):
+        try:
+            if os.lstat(path).st_mtime < cutoff:
+                os.unlink(path)
+        except FileNotFoundError:
+            pass  # another run removed it first
 
 
 def wait_for_program(program: str) -> bool:

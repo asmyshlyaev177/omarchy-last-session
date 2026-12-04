@@ -9,7 +9,14 @@ from unittest import mock
 
 from omarchy_last_session import chromium, config, hypr, proc
 from omarchy_last_session.restore import launch
-from tests.helpers import RestoreHarness, StateDirCase, live_window, read_launch_file, saved_window
+from tests.helpers import (
+    LAUNCH_READ,
+    RestoreHarness,
+    StateDirCase,
+    live_window,
+    read_launch_file,
+    saved_window,
+)
 
 
 class ExecRules(unittest.TestCase):
@@ -57,39 +64,92 @@ class PrivateLaunch(RestoreHarness):
         self.assertEqual(len([lua for lua in self.raw_lua if "exec_cmd" in lua]), 1)
         self.assertEqual([lua for lua in self.raw_lua if "hunter2" in lua], [])
 
+    def state_files(self):
+        return set(os.listdir(config.STATE_DIR)) if os.path.isdir(config.STATE_DIR) else set()
+
     def test_hyprland_reads_the_command_from_a_file_only_this_user_can_read(self):
         seen = []
 
         def read_named_file(lua):
-            self.assertIn(config.LAUNCH_FILE, lua)
-            with open(config.LAUNCH_FILE, encoding="utf-8") as f:
-                seen.append((f.read(), stat.S_IMODE(os.stat(config.LAUNCH_FILE).st_mode)))
+            path = LAUNCH_READ.search(lua).group(1)
+            self.assertEqual(os.path.dirname(path), config.STATE_DIR)
+            seen.append((read_launch_file(lua), stat.S_IMODE(os.stat(path).st_mode)))
             return True
 
+        before = self.state_files()
         with mock.patch.object(hypr, "dispatch", side_effect=read_named_file):
             launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
-        self.assertEqual(seen, [(SECRET_CMD, 0o600)])
-        self.assertFalse(os.path.exists(config.LAUNCH_FILE))
+        self.assertEqual(seen, [(f"hl.dsp.exec_cmd([[{SECRET_CMD}]], {{ workspace = '2 silent' }})", 0o600)])
+        self.assertEqual(self.state_files(), before)
+
+    def test_two_launches_in_flight_each_run_their_own_command(self):
+        """Two restores at once, such as one run by hand during the login one: neither
+        replaces the other's command or removes it while the other's dispatch is in flight."""
+        seen = []
+
+        def dispatch(lua):
+            if not seen:
+                seen.append("first in flight")
+                launch.exec_saved_command("second --token=b", "{ workspace = '2 silent' }")
+            seen.append(read_launch_file(lua))
+            return True
+
+        before = self.state_files()
+        with mock.patch.object(hypr, "dispatch", side_effect=dispatch):
+            launch.exec_saved_command("first --token=a", "{ workspace = '1 silent' }")
+        self.assertEqual(
+            seen[1:],
+            [
+                "hl.dsp.exec_cmd([[second --token=b]], { workspace = '2 silent' })",
+                "hl.dsp.exec_cmd([[first --token=a]], { workspace = '1 silent' })",
+            ],
+        )
+        self.assertEqual(self.state_files(), before)
+
+    def test_a_file_left_by_a_crashed_run_goes_and_one_in_flight_stays(self):
+        """Older than any dispatch can take, a file is a crash's leftover; a fresh one may be
+        another restore's launch, still waiting for Hyprland to read it."""
+        left = []
+
+        def leave_behind(cmd):
+            # A run killed between writing its file and removing it.
+            with (
+                mock.patch.object(hypr, "dispatch", return_value=True),
+                mock.patch.object(launch.os, "unlink"),
+            ):
+                launch.exec_saved_command(cmd, "{}")
+            (name,) = self.state_files() - set(left)
+            left.append(name)
+            return os.path.join(config.STATE_DIR, name)
+
+        crashed, in_flight = leave_behind("crashed --token=a"), leave_behind("in-flight --token=b")
+        an_hour_ago = time.time() - 3600
+        os.utime(crashed, (an_hour_ago, an_hour_ago))
+        with mock.patch.object(hypr, "dispatch", return_value=True):
+            launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
+        self.assertFalse(os.path.exists(crashed))
+        self.assertTrue(os.path.exists(in_flight))
 
     def test_a_launch_file_that_cannot_be_written_skips_the_launch_and_says_so(self):
         self.write_session([saved_window("app", cmd=SECRET_CMD)])
         with (
-            mock.patch.object(launch.session, "write_private", side_effect=PermissionError("read-only")),
+            mock.patch.object(launch.session, "create_private", side_effect=PermissionError("read-only")),
             mock.patch.object(sys, "stderr", io.StringIO()) as err,
         ):
             emitted = self.run_restore([{}])
         self.assertEqual([e for e in emitted if "exec_cmd" in e], [])
-        self.assertIn(config.LAUNCH_FILE, err.getvalue())
+        self.assertIn(config.STATE_DIR, err.getvalue())
         self.assertNotIn("hunter2", err.getvalue())
 
     def test_the_file_is_gone_after_a_rejected_or_failed_launch(self):
+        before = self.state_files()
         for outcome in (mock.Mock(return_value=False), mock.Mock(side_effect=OSError("hyprctl gone"))):
             with self.subTest(outcome=outcome), mock.patch.object(hypr, "dispatch", outcome):
                 try:
                     launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
                 except OSError:
                     pass
-                self.assertFalse(os.path.exists(config.LAUNCH_FILE))
+                self.assertEqual(self.state_files(), before)
 
 
 class RestoreSpawning(RestoreHarness):
