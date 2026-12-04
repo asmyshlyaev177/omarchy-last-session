@@ -127,6 +127,8 @@ Comments explain what a name cannot. No comment restates the line under it, no d
 - The daemon's event stream is tested against a real `socket.socketpair()`, which pins which events wake it and which are ignored.
 - A bug fix comes with a test named after the behaviour it pins.
 - The live suite's `run_script` writes the config file only when given a state dir; `test_the_config_file_is_written_on_first_run_and_an_edit_is_honoured` runs without one, so the launcher writes the template into the fake home and the test edits it as a user would.
+- A live test reads the workspace a monitor shows after boot (`shown_workspaces()`) and never assumes its number. On an Omarchy host `run.sh` mounts `/usr/share/omarchy`, and Omarchy 4.5.0's `monitor-workspaces.lua` gives each monitor its own block of ten (the second starts on 11); CI has plain Hyprland (the second starts on 2). Run the suite on this desktop as well as on CI before calling a multi-monitor change done.
+- Omarchy renumbers workspaces into blocks only at start, on a config reload and on a monitor change, never in the middle of a restore. Checked 2026-12-04: a `hyprctl reload` after a restore renumbered workspaces into their monitor's block and moved no window to another monitor.
 - `tests/integration/bin` holds the stand-in apps: a browser, an editor, Steam, an office suite and Omarchy's web app launcher. Each reproduces one shape restore has to handle, taken from what the real app does on this desktop.
 - Every session file `test_kitty.py` expects was replayed into a real kitty and the instance it built compared with the one it came from, so those shapes are what kitty does. Re-check against a real kitty before changing one.
 
