@@ -28,11 +28,6 @@ class WorkspaceSelector(unittest.TestCase):
 
 
 class LuaQuoting(unittest.TestCase):
-    def test_long_string_escapes_its_own_closer(self):
-        emitted = hypr.quote_lua_long("echo ]]")
-        self.assertTrue(emitted.startswith("[=["))
-        self.assertTrue(emitted.endswith("]=]"))
-
     def test_quote_in_workspace_name_is_escaped(self):
         self.assertEqual(hypr.quote_lua("it's"), "'it\\'s'")
 
@@ -63,7 +58,9 @@ class DispatchReporting(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertIn("dispatch rejected", err)
-        self.assertIn("hl.dsp.whatever()", err)
+        self.assertIn("attempt to call a table value", err)
+        # The Lua can carry a saved command line, which belongs only in the owner-only snapshot.
+        self.assertNotIn("hl.dsp.whatever()", err)
 
     def test_empty_reply_is_reported(self):
         ok, err = reply_with("", lambda: hypr.dispatch("hl.dsp.whatever()"))
@@ -84,7 +81,8 @@ class EvalReporting(unittest.TestCase):
         ok, err = reply_with("error: attempt to index a nil value\n", lambda: hypr.eval_lua(self.LUA))
         self.assertFalse(ok)
         self.assertIn("eval rejected", err)
-        self.assertIn(self.LUA, err)
+        self.assertIn("attempt to index a nil value", err)
+        self.assertNotIn(self.LUA, err)
 
     def test_empty_reply_is_reported(self):
         ok, err = reply_with("", lambda: hypr.eval_lua(self.LUA))

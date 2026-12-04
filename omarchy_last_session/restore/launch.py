@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import time
 
-from omarchy_last_session import chromium, config, hypr, log
+from omarchy_last_session import chromium, config, hypr, log, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
@@ -41,10 +42,25 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
         if win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
             chromium.mark_clean_exit(win["class"], win["cmd"])
             starting.add(program)
-        rules = build_exec_rules(win, origins)
-        hypr.dispatch(f"hl.dsp.exec_cmd({hypr.quote_lua_long(win['cmd'])}, {rules})")
+        exec_saved_command(win["cmd"], build_exec_rules(win, origins))
         log(f"launched {win['class']} onto workspace {hypr.format_workspace_selector(win['workspace'])}")
         time.sleep(config.SPAWN_STAGGER)
+
+
+def exec_saved_command(cmd: str, rules: str) -> bool:
+    """The compositor reads the command from an owner-only file, so it is in no request:
+    hyprctl's arguments are readable by every user, and Hyprland's errors quote the Lua."""
+    try:
+        session.write_private(config.LAUNCH_FILE, cmd)
+    except OSError as e:
+        # Never in the Lua instead: that is the leak the file exists to prevent.
+        warn(f"cannot write {config.LAUNCH_FILE}, so a window is not launched: {e}")
+        return False
+    try:
+        lua_path = hypr.quote_lua(config.LAUNCH_FILE)
+        return hypr.dispatch(f"hl.dsp.exec_cmd(io.open({lua_path}):read('a'), {rules})")
+    finally:
+        os.unlink(config.LAUNCH_FILE)
 
 
 def wait_for_program(program: str) -> bool:

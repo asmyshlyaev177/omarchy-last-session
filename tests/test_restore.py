@@ -201,7 +201,14 @@ class RestoredInstanceFile(RestoreHarness):
 
     def test_a_marker_that_cannot_be_written_does_not_stop_restore(self):
         self.write_session([saved_window("code")])
-        with mock.patch.object(restore.session, "write_private", side_effect=PermissionError("read-only")):
+        write_private = restore.session.write_private
+
+        def refuse_the_marker(path, text):
+            if path == self.restored_instance:
+                raise PermissionError("read-only")
+            write_private(path, text)
+
+        with mock.patch.object(restore.session, "write_private", side_effect=refuse_the_marker):
             restored, err = self.login_restores()
         self.assertTrue(restored)
         self.assertIn("read-only", err)

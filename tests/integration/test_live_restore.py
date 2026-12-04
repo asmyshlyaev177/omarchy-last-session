@@ -796,6 +796,10 @@ class LiveRestore(unittest.TestCase):
         with self.subTest("the browser's crashed exit was marked clean before its relaunch"):
             with open(prefs) as f:
                 self.assertEqual(json.load(f)["profile"]["exit_type"], "Normal")
+        with self.subTest("no saved command in hyprctl's arguments, which every user can read"):
+            launched = [w["cmd"] for w in saved["windows"] if w["spawn"]]
+            self.assertEqual([cmd for cmd in launched if cmd in self.comp.requests()], [])
+            self.assertEqual(self.comp.requests().count("exec_cmd"), len(launched))
 
     def test_the_config_file_is_written_on_first_run_and_an_edit_is_honoured(self):
         """A fresh login has no config file: the first run writes one holding
@@ -1049,7 +1053,7 @@ class LiveRestore(unittest.TestCase):
         # does come back maps within a second, well inside 10 s.
         restored = c.run_script("restore", os.path.join(self.work, "state"), "sweep_timeout = 10\n")
         with self.subTest("launched once, not once per saved window"):
-            self.assertEqual(c.requests().count(office[0]["cmd"]), 1, c.requests())
+            self.assertEqual(c.requests().count("exec_cmd"), 1, c.requests())
         with self.subTest("one instance, and it is the only thing running"):
             self.assertEqual(len({w["pid"] for w in c.clients()}), 1, c.clients())
         with self.subTest("the window it cannot reopen is reported"):

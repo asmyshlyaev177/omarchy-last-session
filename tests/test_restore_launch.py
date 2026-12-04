@@ -1,5 +1,7 @@
 import io
 import itertools
+import os
+import stat
 import sys
 import time
 import unittest
@@ -7,7 +9,7 @@ from unittest import mock
 
 from omarchy_last_session import chromium, config, hypr, proc
 from omarchy_last_session.restore import launch
-from tests.helpers import RestoreHarness, live_window, saved_window
+from tests.helpers import RestoreHarness, StateDirCase, live_window, read_launch_file, saved_window
 
 
 class ExecRules(unittest.TestCase):
@@ -41,6 +43,55 @@ class ExecRules(unittest.TestCase):
         self.assertIn("pin = true", launch.build_exec_rules(saved_window("x", pinned=True), {}))
 
 
+# Quotes and Lua's closing brackets too: nothing in it is ever quoted into Lua.
+SECRET_CMD = "/opt/app --token=hunter2 --profile 'private notes' ]]=]"
+
+
+class PrivateLaunch(RestoreHarness):
+    """hyprctl's arguments are readable by every user and Hyprland's errors quote the start
+    of the Lua, so a saved command reaches the compositor only through an owner-only file."""
+
+    def test_the_saved_command_is_in_no_lua_sent_to_hyprland(self):
+        self.write_session([saved_window("app", cmd=SECRET_CMD)])
+        self.assertIn(SECRET_CMD, "".join(self.run_restore([{}])))
+        self.assertEqual(len([lua for lua in self.raw_lua if "exec_cmd" in lua]), 1)
+        self.assertEqual([lua for lua in self.raw_lua if "hunter2" in lua], [])
+
+    def test_hyprland_reads_the_command_from_a_file_only_this_user_can_read(self):
+        seen = []
+
+        def read_named_file(lua):
+            self.assertIn(config.LAUNCH_FILE, lua)
+            with open(config.LAUNCH_FILE, encoding="utf-8") as f:
+                seen.append((f.read(), stat.S_IMODE(os.stat(config.LAUNCH_FILE).st_mode)))
+            return True
+
+        with mock.patch.object(hypr, "dispatch", side_effect=read_named_file):
+            launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
+        self.assertEqual(seen, [(SECRET_CMD, 0o600)])
+        self.assertFalse(os.path.exists(config.LAUNCH_FILE))
+
+    def test_a_launch_file_that_cannot_be_written_skips_the_launch_and_says_so(self):
+        self.write_session([saved_window("app", cmd=SECRET_CMD)])
+        with (
+            mock.patch.object(launch.session, "write_private", side_effect=PermissionError("read-only")),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            emitted = self.run_restore([{}])
+        self.assertEqual([e for e in emitted if "exec_cmd" in e], [])
+        self.assertIn(config.LAUNCH_FILE, err.getvalue())
+        self.assertNotIn("hunter2", err.getvalue())
+
+    def test_the_file_is_gone_after_a_rejected_or_failed_launch(self):
+        for outcome in (mock.Mock(return_value=False), mock.Mock(side_effect=OSError("hyprctl gone"))):
+            with self.subTest(outcome=outcome), mock.patch.object(hypr, "dispatch", outcome):
+                try:
+                    launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
+                except OSError:
+                    pass
+                self.assertFalse(os.path.exists(config.LAUNCH_FILE))
+
+
 class RestoreSpawning(RestoreHarness):
     def test_only_spawn_entries_are_launched(self):
         """Extra windows of one process are left to the sweep."""
@@ -66,16 +117,10 @@ class RestoreSpawning(RestoreHarness):
         self.assertIn("first", emitted[0])
         self.assertIn("second", emitted[1])
 
-    def test_dispatch_carries_silent_workspace_and_command(self):
+    def test_dispatch_carries_silent_workspace(self):
         self.write_session([saved_window("code", ws=3, cmd="/usr/share/code/code")])
         emitted = self.run_restore([{}])[0]
-        self.assertIn("[[/usr/share/code/code]]", emitted)
         self.assertIn("'3 silent'", emitted)
-
-    def test_command_containing_long_bracket_is_escaped(self):
-        self.write_session([saved_window("odd", cmd="sh -c ]]")])
-        emitted = self.run_restore([{}])[0]
-        self.assertIn("[=[sh -c ]]]=]", emitted)
 
 
 class BrowserRelaunch(RestoreHarness):
@@ -161,7 +206,7 @@ class LaunchedInParallel(RestoreHarness):
         self.assertIn("no window turned up for ghost", err.getvalue())
 
 
-class BrowserBeforeItsWebApps(unittest.TestCase):
+class BrowserBeforeItsWebApps(StateDirCase):
     """A web app launched while its browser is not running starts the browser
     itself, without --restore-last-session, and Chromium ignores that flag on a
     browser already running: it opens a new tab and none of the session."""
@@ -177,7 +222,7 @@ class BrowserBeforeItsWebApps(unittest.TestCase):
 
         with (
             mock.patch.object(hypr, "get_managed_clients", side_effect=poll),
-            mock.patch.object(hypr, "dispatch", side_effect=sent.append),
+            mock.patch.object(hypr, "dispatch", side_effect=lambda lua: sent.append(read_launch_file(lua))),
             mock.patch.object(chromium, "mark_clean_exit"),
             mock.patch.object(proc, "read_cmdline", return_value=[self.CHROME]),
             mock.patch.object(time, "sleep"),

@@ -225,6 +225,7 @@ class StateDirCase(unittest.TestCase):
         self.patch(config, "RESTORED_INSTANCE_FILE", self.restored_instance)
         self.patch(config, "KITTY_SESSION_FILE", os.path.join(path, "kitty-{pid}.session"))
         self.patch(config, "KITTY_SESSION_GLOB", os.path.join(path, "kitty-*.session"))
+        self.patch(config, "LAUNCH_FILE", os.path.join(path, "launch.cmd"))
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -248,6 +249,15 @@ class StateDirCase(unittest.TestCase):
             mock.patch.object(proc, "read_cmdline", return_value=list(cmdline)),
         ):
             return session.save_session()
+
+
+def read_launch_file(lua):
+    """A launch as Hyprland runs it: the command it reads from the launch file in place of the read."""
+    read = f"io.open({hypr.quote_lua(config.LAUNCH_FILE)}):read('a')"
+    if read not in lua:
+        return lua
+    with open(config.LAUNCH_FILE, encoding="utf-8") as f:
+        return lua.replace(read, f"[[{f.read()}]]")
 
 
 class RestoreHarness(StateDirCase):
@@ -293,6 +303,11 @@ class RestoreHarness(StateDirCase):
             return views.pop(0) if len(views) > 1 else views[0]
 
         sent = self.timeline = []
+        self.raw_lua = []
+
+        def record(lua):
+            self.raw_lua.append(lua)
+            sent.append(read_launch_file(lua))
 
         # Stands in for the real one, which would raise a toast on the machine
         # the suite runs on.
@@ -311,8 +326,8 @@ class RestoreHarness(StateDirCase):
             mock.patch.object(config, "SPAWN_STAGGER", 0),
             mock.patch.object(time, "time", side_effect=itertools.count(1001)),
             mock.patch.object(hypr, "get_managed_clients", side_effect=next_view),
-            mock.patch.object(hypr, "dispatch", side_effect=sent.append),
-            mock.patch.object(hypr, "eval_lua", side_effect=sent.append),
+            mock.patch.object(hypr, "dispatch", side_effect=record),
+            mock.patch.object(hypr, "eval_lua", side_effect=record),
             mock.patch.object(
                 chromium,
                 "mark_clean_exit",

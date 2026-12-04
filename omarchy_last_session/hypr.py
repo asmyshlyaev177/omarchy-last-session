@@ -106,8 +106,9 @@ def dispatch(lua: str) -> bool:
     """One Lua dispatch. A dispatcher missing on this Hyprland fails silently
     otherwise, and the windows just stay where they landed."""
     reply = _request("dispatch", lua)
+    # Without the Lua, which can carry a saved command line: the journal is no place for one.
     if not reply.startswith("ok"):
-        warn(f"dispatch rejected: {reply or 'no reply'}\n  {lua}")
+        warn(f"dispatch rejected: {reply or 'no reply'}")
     return reply.startswith("ok")
 
 
@@ -116,7 +117,7 @@ def eval_lua(lua: str) -> bool:
     dispatcher exposes."""
     reply = _request("eval", lua)
     if reply != "ok":
-        warn(f"eval rejected: {reply or 'no reply'}\n  {lua}")
+        warn(f"eval rejected: {reply or 'no reply'}")
     return reply == "ok"
 
 
@@ -148,14 +149,6 @@ def _request(verb: str, payload: str) -> str:
 def quote_lua(text: str) -> str:
     """A single-quoted Lua string literal."""
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-
-def quote_lua_long(text: str) -> str:
-    """A long-bracket literal, at a level the payload cannot close."""
-    level = ""
-    while f"]{level}]" in text:
-        level += "="
-    return f"[{level}[{text}]{level}]"
 
 
 def quote_window(address: str) -> str:
