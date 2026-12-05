@@ -66,6 +66,21 @@ class IsHostProcess(FakeProc):
     process that shares the host's uid and namespaces, and its command line is its own to rewrite."""
 
     OWN, THEIRS = 7, 42
+    UID = "1000\t1000\t1000\t1000"
+    # As this desktop's Hyprland shows them (2026-12-05): a wake-alarm bit inherited from login.
+    STATUS = {
+        "Name": "app",
+        "Uid": UID,
+        "Gid": UID,
+        "Groups": "966 998 1000 ",
+        "CapInh": "0000000800000000",
+        "CapPrm": "0000000000000000",
+        "CapEff": "0000000000000000",
+        "CapBnd": "000001ffffffffff",
+        "CapAmb": "0000000000000000",
+        "NoNewPrivs": "0",
+        "Seccomp": "0",
+    }
 
     def setUp(self):
         super().setUp()
@@ -73,10 +88,8 @@ class IsHostProcess(FakeProc):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def make(self, pid, uids=None, nnp=0, seccomp=0, labels=None, own_namespaces=HOST_NAMESPACES_ALL):
-        uids = [os.getuid()] * 4 if uids is None else uids
-        status = f"Name:\tapp\nUid:\t{chr(9).join(map(str, uids))}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n"
-        self.write(pid, "status", status)
+    def make(self, pid, labels=None, own_namespaces=HOST_NAMESPACES_ALL, **fields):
+        self.write_status(pid, {**self.STATUS, **fields})
         for name, label in (labels or {}).items():
             os.makedirs(os.path.dirname(os.path.join(self.root.name, str(pid), name)), exist_ok=True)
             self.write(pid, name, label)
@@ -86,10 +99,13 @@ class IsHostProcess(FakeProc):
                 self.write(pid, f"ns/{kind}", "")
             else:
                 # The same inode as the compositor's: the same namespace.
-                os.link(
-                    os.path.join(self.root.name, str(self.OWN), "ns", kind),
-                    os.path.join(self.root.name, str(pid), "ns", kind),
-                )
+                link = os.path.join(self.root.name, str(pid), "ns", kind)
+                if os.path.exists(link):
+                    os.unlink(link)
+                os.link(os.path.join(self.root.name, str(self.OWN), "ns", kind), link)
+
+    def write_status(self, pid, status):
+        self.write(pid, "status", "".join(f"{name}:\t{value}\n" for name, value in status.items()))
 
     def check(self, own=None, theirs=None):
         self.make(self.OWN, **(own or {}))
@@ -101,15 +117,57 @@ class IsHostProcess(FakeProc):
         self.assertTrue(self.check())
 
     def test_another_real_uid_is_not(self):
-        uid = os.getuid()
-        self.assertFalse(self.check(theirs={"uids": [uid + 1, uid, uid, uid]}))
+        self.assertFalse(self.check(theirs={"Uid": "1001\t1000\t1000\t1000"}))
 
     def test_another_effective_uid_is_not(self):
-        uid = os.getuid()
-        self.assertFalse(self.check(theirs={"uids": [uid, uid + 1, uid, uid]}))
+        self.assertFalse(self.check(theirs={"Uid": "1000\t1001\t1000\t1000"}))
 
-    def test_fewer_than_two_uids_is_not(self):
-        self.assertFalse(self.check(theirs={"uids": [os.getuid()]}))
+    def test_another_saved_or_filesystem_uid_is_not(self):
+        self.assertFalse(self.check(theirs={"Uid": "1000\t1000\t1001\t1001"}))
+
+    def test_another_real_or_effective_gid_is_not(self):
+        for gid in ("1001\t1000\t1000\t1000", "1000\t1001\t1000\t1000"):
+            with self.subTest(gid):
+                self.assertFalse(self.check(theirs={"Gid": gid}))
+
+    def test_fewer_supplementary_groups_are_not(self):
+        """Started with them dropped, it could not read what only those groups may read."""
+        self.assertFalse(self.check(theirs={"Groups": "1000 "}))
+
+    def test_no_supplementary_groups_is_not(self):
+        self.assertFalse(self.check(theirs={"Groups": ""}))
+
+    def test_a_smaller_capability_bounding_set_is_not(self):
+        """Started under it, no setuid program it runs gains what the set leaves out."""
+        self.assertFalse(self.check(theirs={"CapBnd": "0000000000000000"}))
+
+    def test_another_inheritable_or_ambient_capability_set_is_not(self):
+        for field in ("CapInh", "CapAmb"):
+            with self.subTest(field):
+                self.assertFalse(self.check(theirs={field: "0000000000000001"}))
+
+    def write_status_without(self, *fields):
+        self.make(self.OWN)
+        self.make(self.THEIRS)
+        self.write_status(
+            self.THEIRS, {name: value for name, value in self.STATUS.items() if name not in fields}
+        )
+
+    def test_a_status_without_credentials_is_not(self):
+        for field in ("Uid", "Gid", "Groups", "CapInh", "CapBnd", "CapAmb"):
+            with self.subTest(field):
+                self.write_status_without(field)
+                self.assertFalse(proc.is_host_process(self.THEIRS))
+
+    def test_permitted_capabilities_its_program_file_grants_still_make_a_host_process(self):
+        """exec grants them again from the file, as it does gamescope's cap_sys_nice."""
+        nice = "0000000000800000"
+        self.assertTrue(self.check(theirs={"CapPrm": nice, "CapEff": nice}))
+
+    def test_the_compositors_credentials_are_a_host_process(self):
+        """The replay runs with the compositor's, whatever the saver runs with."""
+        other = {"Uid": "1234\t1234\t1234\t1234", "Gid": "1234\t1234\t1234\t1234", "Groups": "1234 "}
+        self.assertTrue(self.check(other, other))
 
     def test_another_mount_namespace_is_not(self):
         self.assertFalse(self.check(theirs={"own_namespaces": ("user",)}))
@@ -121,25 +179,23 @@ class IsHostProcess(FakeProc):
         self.assertFalse(self.check(theirs=False))
 
     def test_a_seccomp_filter_is_not(self):
-        self.assertFalse(self.check(theirs={"seccomp": 2, "nnp": 1}))
+        self.assertFalse(self.check(theirs={"Seccomp": 2, "NoNewPrivs": 1}))
 
     def test_no_new_privs_is_not(self):
         """Landlock, like an unprivileged seccomp filter, can only be applied after it."""
-        self.assertFalse(self.check(theirs={"nnp": 1}))
+        self.assertFalse(self.check(theirs={"NoNewPrivs": 1}))
 
     def test_a_seccomp_filter_is_not_even_when_the_compositor_runs_under_one(self):
         """/proc shows only the mode, so two different filters look the same."""
-        confined = {"seccomp": 2, "nnp": 1}
+        confined = {"Seccomp": 2, "NoNewPrivs": 1}
         self.assertFalse(self.check(confined, confined))
 
     def test_no_new_privs_is_not_even_when_the_compositor_runs_under_it(self):
         """Landlock rules do not show in /proc at all."""
-        self.assertFalse(self.check({"nnp": 1}, {"nnp": 1}))
+        self.assertFalse(self.check({"NoNewPrivs": 1}, {"NoNewPrivs": 1}))
 
     def test_a_status_that_does_not_say_whether_a_filter_runs_is_not(self):
-        self.make(self.OWN)
-        self.make(self.THEIRS)
-        self.write(self.THEIRS, "status", f"Uid:\t{chr(9).join([str(os.getuid())] * 4)}\n")
+        self.write_status_without("NoNewPrivs", "Seccomp")
         self.assertFalse(proc.is_host_process(self.THEIRS))
 
     def test_another_lsm_label_is_not(self):
@@ -186,22 +242,6 @@ class IsHostProcess(FakeProc):
         self.make(self.THEIRS)
         with mock.patch.object(hypr, "read_compositor_pid", return_value=None):
             self.assertFalse(proc.is_host_process(self.THEIRS))
-
-    def test_uids_are_read_from_status(self):
-        self.write(42, "status", "Name:\tbash\nUid:\t1000\t1001\t1002\t1003\nGid:\t1000\t1000\t1000\t1000\n")
-        self.assertEqual(proc.read_uids(42), [1000, 1001, 1002, 1003])
-
-    def test_a_status_without_a_uid_line_has_none(self):
-        self.write(42, "status", "Name:\tbash\nGid:\t1000\t1000\t1000\t1000\n")
-        self.assertIsNone(proc.read_uids(42))
-
-    def test_a_uid_line_that_is_not_numbers_has_none(self):
-        self.write(42, "status", "Uid:\t1000\tx\t1000\t1000\n")
-        self.assertIsNone(proc.read_uids(42))
-
-    def test_this_processs_real_and_effective_uid(self):
-        with mock.patch.object(proc, "PROC_ROOT", "/proc"):
-            self.assertEqual(proc.read_uids(os.getpid())[:2], [os.getuid(), os.geteuid()])
 
 
 class RealProc(unittest.TestCase):

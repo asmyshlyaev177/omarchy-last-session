@@ -15,6 +15,9 @@ HOST_NAMESPACES = ("mnt", "user")
 # Confinement /proc shows only as a flag, never its policy: a seccomp filter, and no_new_privs,
 # which Landlock and an unprivileged filter require. Equal flags can hide different policies.
 UNVERIFIABLE_CONFINEMENT = ("NoNewPrivs", "Seccomp")
+# What exec hands on unchanged, so the replay gets the compositor's: a process started with fewer
+# groups or capabilities could reach less. exec recomputes CapPrm and CapEff from the program file.
+CREDENTIALS = ("Uid", "Gid", "Groups", "CapInh", "CapBnd", "CapAmb")
 # An LSM label names the policy itself, so the compositor's own, which the replay runs under, is safe.
 LSM_LABELS = ("attr/current", "attr/apparmor/current", "attr/smack/current")
 
@@ -110,19 +113,15 @@ def read_status(pid: int) -> dict[str, str] | None:
         return None
 
 
-def read_uids(pid: int) -> list[int] | None:
-    """Real, effective, saved and filesystem uid, from /proc/PID/status."""
-    uids = (read_status(pid) or {}).get("Uid")
-    try:
-        return [int(field) for field in uids.split()] if uids else None
-    except ValueError:
-        return None
+def is_unconfined_by_flags(status: dict[str, str]) -> bool:
+    """No seccomp filter and no no_new_privs."""
+    return all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
 
 
-def is_unconfined_by_flags(pid: int) -> bool:
-    """No seccomp filter and no no_new_privs; False for a process that is gone."""
-    status = read_status(pid)
-    return status is not None and all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
+def get_credentials(status: dict[str, str]) -> tuple[str | None, ...] | None:
+    """None when status lacks one, which then matches nothing."""
+    credentials = tuple(status.get(field) for field in CREDENTIALS)
+    return None if None in credentials else credentials
 
 
 def read_lsm_labels(pid: int) -> tuple[str | None, ...]:
@@ -139,15 +138,20 @@ def read_lsm_label(pid: int, name: str) -> str | None:
 
 
 def is_host_process(pid: int) -> bool:
-    """Whether pid runs as this user in the compositor's namespaces, under no confinement the
+    """Whether pid runs with the compositor's credentials and namespaces, under no confinement the
     compositor lacks: the only processes whose command line the compositor may start again."""
-    uids = read_uids(pid)
     compositor = hypr.read_compositor_pid()
-    if compositor is None or uids is None or uids[:2] != [os.getuid()] * 2:
+    if compositor is None:
         return False
-    if not is_unconfined_by_flags(pid) or read_lsm_labels(pid) != read_lsm_labels(compositor):
+    status, reference = read_status(pid), read_status(compositor)
+    if status is None or reference is None or not is_unconfined_by_flags(status):
         return False
-    return all(is_in_namespace_of(compositor, pid, kind) for kind in HOST_NAMESPACES)
+    credentials = get_credentials(status)
+    if credentials is None or credentials != get_credentials(reference):
+        return False
+    return read_lsm_labels(pid) == read_lsm_labels(compositor) and all(
+        is_in_namespace_of(compositor, pid, kind) for kind in HOST_NAMESPACES
+    )
 
 
 def is_in_namespace_of(reference: int, pid: int, kind: str) -> bool:

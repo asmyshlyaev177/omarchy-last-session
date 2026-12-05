@@ -72,6 +72,8 @@ FLATPAK_USER_DIR = os.path.join(FLATPAK_CACHE, "user")
 FLATPAK_APP = "org.test.Hello"
 FLATPAK_BRANCH = "master"
 # The stand-in sets APPIMAGE with readlink -f, so a symlink on the way to the repo is resolved.
+# setpriv with the capabilities to drop groups and capabilities, which vm-run.sh gives the tester.
+PRIVILEGED_SETPRIV = "/run/ols-setpriv"
 APPIMAGE = os.path.realpath(os.path.join(HERE, "bin", "hello.AppImage"))
 
 
@@ -535,6 +537,11 @@ def read_mount_namespace(pid):
 def is_sandboxed(pid):
     """Whether the process sees another filesystem than this one, as everything in a Flatpak does."""
     return read_mount_namespace(pid) != read_mount_namespace("self")
+
+
+def read_status_field(pid, field):
+    with open(f"/proc/{pid}/status") as f:
+        return next(line.split(":\t", 1)[1].strip() for line in f if line.startswith(f"{field}:\t"))
 
 
 def read_argv(pid):
@@ -1608,6 +1615,25 @@ class LiveRestore(unittest.TestCase):
         for cls, cmd in boxes.items():
             window = c.open_window(cmd)
             self.assertTrue(is_sandboxed(window["pid"]), f"{cls} should be in a mount namespace of its own")
+
+        saved = self.snapshot("shutdown", "state")
+        self.assertEqual(sorted(w["class"] for w in saved["windows"]), ["notes"], saved["windows"])
+
+    @unittest.skipUnless(os.access(PRIVILEGED_SETPRIV, os.X_OK), "needs the VM's capable setpriv")
+    def test_a_window_started_with_fewer_groups_or_capabilities_is_not_saved(self):
+        """Hyprland would start it again with all of its own, which can read what those left out could not."""
+        c = self.comp
+        c.boot(MONITORS)
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        c.open_window("foot --app-id=notes")
+        restricted = {
+            "nogroups": ("--clear-groups", "Groups", ""),
+            "nobounding": ("--bounding-set=-all", "CapBnd", "0000000000000000"),
+        }
+        for cls, (flag, field, value) in restricted.items():
+            window = c.open_window(f"{PRIVILEGED_SETPRIV} {flag} foot --app-id={cls} sleep 86400")
+            self.assertEqual(read_status_field(window["pid"], field), value)
+            self.assertFalse(is_sandboxed(window["pid"]), f"{cls} should share the compositor's namespaces")
 
         saved = self.snapshot("shutdown", "state")
         self.assertEqual(sorted(w["class"] for w in saved["windows"]), ["notes"], saved["windows"])
