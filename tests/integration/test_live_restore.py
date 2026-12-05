@@ -363,13 +363,23 @@ class Compositor:
         `settings` lines after it. Without one the file is left as it is, or as
         the script itself writes it. `env` is added to the script's environment,
         `options` to its command line."""
+        script = self.start_script(action, state_dir, settings, env, options)
+        stdout, stderr = script.communicate(timeout=180)
+        return subprocess.CompletedProcess(script.args, script.returncode, stdout, stderr)
+
+    def start_script(self, action, state_dir=None, settings="", env=None, options=()):
+        """run_script without waiting for it."""
         if state_dir is not None:
             os.makedirs(os.path.dirname(self.config_file()), exist_ok=True)
             with open(self.config_file(), "w") as f:
                 f.write(f"[general]\nstate_dir = {state_dir}\n{settings}")
         env = dict(self.env, OLS_HYPRCTL_LOG=os.path.join(self.home, "hyprctl.log"), **(env or {}))
-        return subprocess.run(
-            [sys.executable, SCRIPT, action, *options], env=env, capture_output=True, text=True, timeout=180
+        return subprocess.Popen(
+            [sys.executable, SCRIPT, action, *options],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
 
     def shutdown(self):
@@ -904,6 +914,99 @@ class LiveRestore(unittest.TestCase):
         next_login = c.run_script("restore", state, options=["--login"])
         self.assertEqual(next_login.stderr, "", next_login.stdout + c.log_tail("hyprland"))
         wait_for(lambda: classes() == everything, "the three windows again")
+
+    def save_and_reboot(self, *commands):
+        """Opens each command's window on workspace 1, saves to `state`, and logs out and back in;
+        returns the snapshot."""
+        c = self.comp
+        c.boot(MONITORS)
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        for command in commands:
+            c.open_window(command)
+        saved = self.snapshot("save", "state")
+        c.shutdown()
+        c.boot(MONITORS)
+        return saved
+
+    def classes(self):
+        return sorted(w["class"] for w in self.comp.clients())
+
+    def test_two_restores_at_once_open_each_window_once(self):
+        """A manual restore can start during the login one, and a shell restart starts a second."""
+        self.save_and_reboot("foot --app-id=notes", "foot --app-id=keep")
+        state = os.path.join(self.work, "state")
+        first, second = (self.comp.start_script("restore", state) for _ in range(2))
+        outputs = [script.communicate(timeout=120) for script in (first, second)]
+        self.assertEqual(sum("another restore is running" in err for _, err in outputs), 1, outputs)
+        wait_for(lambda: self.classes() == ["keep", "notes"], "both windows")
+        time.sleep(3)
+        self.assertEqual(self.classes(), ["keep", "notes"], "no window should open twice")
+
+    def test_a_stopped_restore_lets_go_of_the_workspaces_it_held(self):
+        """A held workspace stays until Hyprland exits unless restore switches its rule off. SIGTERM,
+        as systemd stops the shell with, lets restore do so; after SIGKILL the next restore does."""
+        c = self.comp
+        c.boot(MONITORS)
+        # Workspace 3 is created on the focused monitor, so go through 1.
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        c.dispatch("hl.dsp.focus({ workspace = 3 })")
+        c.open_window("foot --app-id=slow")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        saved = self.snapshot("save", "state")
+        # An app that never shows its window, so restore holds workspace 3 until it gives up.
+        for window in saved["windows"]:
+            window["cmd"] = "sleep 40"
+        state = os.path.join(self.work, "state")
+        with open(os.path.join(state, "session.json"), "w") as f:
+            json.dump(saved, f)
+        c.shutdown()
+        c.boot(MONITORS)
+
+        def is_held():
+            return any(w["id"] == 3 for w in c.json("workspaces"))
+
+        self.assertFalse(is_held(), "a fresh login should have no workspace 3")
+        for stop, options in ((signal.SIGKILL, ["--login"]), (signal.SIGTERM, [])):
+            with self.subTest(signal.Signals(stop).name):
+                restore = c.start_script("restore", state, options=options)
+                wait_for(is_held, "restore to hold workspace 3")
+                restore.send_signal(stop)
+                restore.communicate(timeout=30)
+                if stop == signal.SIGKILL:
+                    time.sleep(2)
+                    self.assertTrue(is_held(), "nothing is left to switch the hold off")
+                    login_again = c.run_script("restore", state, options=["--login"])
+                    self.assertIn("already ran", login_again.stderr)
+                wait_for(lambda: not is_held(), "workspace 3 to go", log=lambda: c.log_tail("hyprland"))
+
+    def test_a_snapshot_saved_before_the_replay_checks_is_not_restored(self):
+        """Its commands may come from a sandboxed window that today's checks would not save."""
+        saved = self.save_and_reboot("foot --app-id=notes")
+        del saved["replay_checks"]
+        state = os.path.join(self.work, "state")
+        with open(os.path.join(state, "session.json"), "w") as f:
+            json.dump(saved, f)
+        restored = self.comp.run_script("restore", state)
+        self.assertIn("saved before", restored.stderr)
+        time.sleep(3)
+        self.assertEqual(self.classes(), [])
+
+    def test_restore_logs_no_window_title(self):
+        """The journal is readable beyond this user, and a terminal's title is often its command line."""
+        secret = "mysql -uroot -pS3cret"
+        saved = self.save_and_reboot(f"foot --app-id=db --title={shlex.quote(secret)} sleep 600")
+        self.assertEqual([w["title"] for w in saved["windows"]], [secret])
+        restored = self.comp.run_script("restore", os.path.join(self.work, "state"))
+        wait_for(lambda: self.classes() == ["db"], "the window")
+        self.assertIn("is the saved window", restored.stdout)
+        self.assertNotIn("S3cret", restored.stdout + restored.stderr)
+
+    def test_a_state_dir_written_with_a_trailing_slash_still_restores(self):
+        """The launcher Hyprland runs reads the config itself and checks each launch file's directory."""
+        self.save_and_reboot("foot --app-id=notes")
+        restored = self.comp.run_script("restore", os.path.join(self.work, "state") + "/")
+        self.assertEqual(restored.stderr, "", restored.stdout)
+        wait_for(lambda: self.classes() == ["notes"], "the window")
 
     def test_two_windows_of_one_browser_keep_their_own_monitors(self):
         """One process, two windows, the same class: only their titles say

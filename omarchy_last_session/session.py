@@ -45,8 +45,14 @@ class SavedWindow(_SavedWindowKeys, total=False):
     shown_in_group: bool
 
 
+# The checks of what may be replayed (relaunch, proc.is_host_process) the saver applied. Raised
+# whenever they tighten, since a command saved under weaker ones may come from a sandboxed window.
+REPLAY_CHECKS = 1
+
+
 class Snapshot(TypedDict, total=False):
     saved_at: float
+    replay_checks: int
     windows: list[SavedWindow]
 
 
@@ -192,7 +198,8 @@ def find_group_seats(clients: list[hypr.Client]) -> dict[str, GroupSeat]:
 
 
 def write_session(windows: list[SavedWindow]) -> None:
-    write_private(config.SESSION_FILE, json.dumps({"saved_at": time.time(), "windows": windows}, indent=2))
+    snapshot: Snapshot = {"saved_at": time.time(), "replay_checks": REPLAY_CHECKS, "windows": windows}
+    write_private(config.SESSION_FILE, json.dumps(snapshot, indent=2))
 
 
 def keep_restore_copy() -> None:
@@ -218,7 +225,19 @@ def load_session() -> list[SavedWindow]:
     except (OSError, ValueError) as e:
         warn(f"could not read {config.SESSION_FILE}: {e}")
         return []
+    if not is_saved_under_current_checks(snapshot):
+        warn(
+            f"{config.SESSION_FILE} was saved before this version's checks of what may be replayed,"
+            " so it is not restored; the next save replaces it"
+        )
+        return []
     return [w for w in snapshot.get("windows", []) if w["class"] not in config.EXCLUDE_CLASSES]
+
+
+def is_saved_under_current_checks(snapshot: Snapshot) -> bool:
+    stamp = snapshot.get("replay_checks")
+    # Not isinstance: JSON's true is a bool, which Python counts as an int.
+    return type(stamp) is int and stamp >= REPLAY_CHECKS
 
 
 # A snapshot holds every window's command line and title, so the directory and

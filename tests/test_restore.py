@@ -7,9 +7,9 @@ import stat
 import sys
 from unittest import mock
 
-from omarchy_last_session import config, hypr, restore
+from omarchy_last_session import config, hypr, restore, session
 from omarchy_last_session.restore import sweep
-from tests.helpers import RestoreHarness, live_window, mode_of, saved_window
+from tests.helpers import RestoreHarness, client, live_window, mode_of, saved_window
 
 
 class ToastWhileRestoring(RestoreHarness):
@@ -272,6 +272,34 @@ class OneRestoreAtATime(RestoreHarness):
 
     def test_restores_one_after_another_both_run(self):
         self.assertNotEqual(self.run_restore([{}]), [])
+        self.assertNotEqual(self.run_restore([{}]), [])
+
+
+class SnapshotFromAnOlderVersion(RestoreHarness):
+    """A command saved before the current checks of what may be replayed may come from a
+    sandboxed window, and replayed it would run outside the sandbox."""
+
+    def restore_snapshot(self, replay_checks):
+        self.write_session([saved_window("code")], replay_checks=replay_checks)
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            emitted = self.run_restore([{}])
+        return emitted, err.getvalue()
+
+    def test_a_snapshot_saved_without_the_checks_launches_nothing_and_says_so(self):
+        emitted, err = self.restore_snapshot(None)
+        self.assertEqual(emitted, [])
+        self.assertIn("saved before", err)
+
+    def test_a_snapshot_saved_under_weaker_checks_launches_nothing(self):
+        self.assertEqual(self.restore_snapshot(session.REPLAY_CHECKS - 1)[0], [])
+
+    def test_a_stamp_that_is_not_a_number_launches_nothing(self):
+        for stamp in ("99", True, [99]):
+            with self.subTest(stamp):
+                self.assertEqual(self.restore_snapshot(stamp)[0], [])
+
+    def test_a_snapshot_saved_by_this_version_is_restored(self):
+        self.save_with([client("code")])
         self.assertNotEqual(self.run_restore([{}]), [])
 
 

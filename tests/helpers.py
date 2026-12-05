@@ -234,9 +234,11 @@ class StateDirCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def write_session(self, windows):
+    def write_session(self, windows, **fields):
+        """A snapshot as this version saves it, with `fields` set over its own."""
+        snapshot = {"saved_at": 1, "replay_checks": session.REPLAY_CHECKS, "windows": windows, **fields}
         with open(self.session, "w") as f:
-            json.dump({"saved_at": 1, "windows": windows}, f)
+            json.dump({key: value for key, value in snapshot.items() if value is not None}, f)
 
     def read_session(self, path=None):
         with open(path or self.session) as f:
