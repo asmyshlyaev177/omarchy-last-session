@@ -328,8 +328,8 @@ class MenuRows(ConfigFileCase):
         code, out, err = self.print_menu()
         self.assertEqual((code, err), (0, ""))
         power_rows = cli.read_power_rows(self.omarchy_menu)
-        self.assertEqual(out, cli.render_menu_rows(cli.tilde(cli.PLUGIN_DIR), power_rows))
-        self.assertTrue(os.path.isfile(os.path.join(cli.PLUGIN_DIR, "manifest.json")), cli.PLUGIN_DIR)
+        self.assertEqual(out, cli.render_menu_rows(cli.tilde(config.PLUGIN_DIR), power_rows))
+        self.assertTrue(os.path.isfile(os.path.join(config.PLUGIN_DIR, "manifest.json")), config.PLUGIN_DIR)
 
     def test_without_omarchys_power_rows_the_command_prints_nothing_and_fails(self):
         """Rows without them would be the config row alone, which reads as success."""
@@ -366,7 +366,7 @@ class Arguments(ConfigFileCase):
                 run.assert_called_once_with(is_login=is_login)
 
     def test_the_shell_runs_restore_with_the_login_option(self):
-        with open(os.path.join(cli.PLUGIN_DIR, "Service.qml")) as f:
+        with open(os.path.join(config.PLUGIN_DIR, "Service.qml")) as f:
             self.assertIn(f'command: [root.script, "restore", "{cli.LOGIN_OPTION}"]', f.read())
 
     def test_an_unknown_restore_option_prints_usage_and_fails(self):

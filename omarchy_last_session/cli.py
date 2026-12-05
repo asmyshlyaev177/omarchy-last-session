@@ -24,12 +24,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import signal
 import sys
 import time
 from collections.abc import Callable
 from typing import cast
 
 from omarchy_last_session import config, hypr, log, restore, session, warn
+from omarchy_last_session.restore import launch
 
 # Omarchy's own: opens the user's editor and shows a toast, as the Config menu entries do.
 CONFIG_EDITOR = "omarchy-launch-config-editor"
@@ -44,8 +47,6 @@ POWER_ACTION = re.compile(r"omarchy-system[ -](logout|reboot|shutdown)")
 # Passed by Service.qml: the shell runs restore at every start, so only that run
 # is held to once per Hyprland session.
 LOGIN_OPTION = "--login"
-# The checkout: where the launcher, the manifest and this package live.
-PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def run_save() -> None:
@@ -98,7 +99,7 @@ def run_menu() -> int:
     if not power_rows:
         warn(f"no row in Omarchy's menu {path} runs omarchy-system logout, reboot or shutdown")
         return 1
-    print(render_menu_rows(tilde(PLUGIN_DIR), power_rows), end="")
+    print(render_menu_rows(tilde(config.PLUGIN_DIR), power_rows), end="")
     return 0
 
 
@@ -175,6 +176,30 @@ def save_if_due(scheduler: session.SaveScheduler) -> float:
 
 
 # Each takes the arguments after its name; only restore has any.
+def run_exec(args: list[str]) -> int:
+    """Becomes the command a launch file holds, under the pid Hyprland started it with."""
+    if len(args) != 1:
+        return print_usage()
+    try:
+        argv = shlex.split(launch.take_launch_file(args[0]))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        warn(f"cannot launch a saved window: {e}")
+        return 1
+    if not argv:
+        warn("cannot launch a saved window: its command is empty")
+        return 1
+    # Python ignores both, and an ignored signal stays ignored across exec, in the app and
+    # every shell it starts.
+    for ignored in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(ignored, signal.SIG_DFL)
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        # Its program's name only: the arguments are the user's own, as private as the snapshot.
+        warn(f"cannot launch {os.path.basename(argv[0])}: {e.strerror}")
+    return 127
+
+
 COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "save": lambda _: run_save(),
     "shutdown": lambda _: run_shutdown(),
@@ -182,6 +207,8 @@ COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "daemon": lambda _: run_daemon(),
     "config": lambda _: run_config(),
     "menu": lambda _: run_menu(),
+    # Not for people: what Hyprland starts for each window restore launches.
+    launch.EXEC_COMMAND: run_exec,
 }
 
 

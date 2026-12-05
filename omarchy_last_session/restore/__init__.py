@@ -51,6 +51,23 @@ def claim_instance() -> bool:
 
 
 def restore_session(is_login: bool = False) -> None:
+    """One at a time: a second would launch every window again, and claim the login and
+    the workspace holds the first holds."""
+    try:
+        lock = session.try_lock_private(config.RESTORE_LOCK_FILE)
+    except OSError as e:
+        warn(f"cannot lock {config.RESTORE_LOCK_FILE}, so restore is skipped: {e}")
+        return
+    if lock is None:
+        warn("another restore is running, skipping")
+        return
+    try:
+        restore_alone(is_login)
+    finally:
+        os.close(lock)
+
+
+def restore_alone(is_login: bool) -> None:
     if is_login and not claim_instance():
         return
     if os.path.exists(config.DISABLE_FLAG):
@@ -64,6 +81,8 @@ def restore_session(is_login: bool = False) -> None:
         return
     session.keep_restore_copy()
     with show_toast(windows):
+        # Holds a killed restore left on: the lock says no running one owns them.
+        layout.release_workspaces()
         layout.hold_workspaces(windows)
         try:
             restore_windows(windows, already_open)
@@ -78,6 +97,7 @@ def restore_windows(windows: list[session.SavedWindow], already_open: dict[str, 
     placed, missing = sweep.sweep(ordered, set(already_open), origins)
     for win in missing:
         warn(describe_missing(win, placed, missing))
+    layout.restore_fullscreen(placed)
     layout.build_groups(placed)
     layout.name_workspaces(windows)
     layout.place_workspaces_on_monitors(windows)

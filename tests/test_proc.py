@@ -56,62 +56,88 @@ class FindDescendant(unittest.TestCase):
             self.assertIsNone(self.search(tree, {3: "nvim"}))
 
 
-class IsHostProcess(unittest.TestCase):
-    """Only a process of this user in this session's mount and user namespaces
-    may have its command line replayed at login."""
+HOST_NAMESPACES_ALL = proc.HOST_NAMESPACES
 
-    OWN = {"mnt": 4026531841, "user": 4026531837}
 
-    def check(self, uids, namespaces=None):
-        theirs = dict(self.OWN, **(namespaces or {}))
-        with (
-            mock.patch.object(proc, "read_uids", return_value=uids),
-            mock.patch.object(
-                proc,
-                "read_namespace_inode",
-                side_effect=lambda pid, kind: (self.OWN if pid == os.getpid() else theirs)[kind],
-            ),
-        ):
-            return proc.is_host_process(42)
+class IsHostProcess(FakeProc):
+    """Only a process of this user in this session's mount and user namespaces, and confined
+    no more than restore itself, may have its command line replayed at login. Seccomp,
+    Landlock (which needs no_new_privs) and an LSM label confine a process that shares the
+    host's uid and namespaces, and its command line is its own to rewrite."""
+
+    OWN, THEIRS = os.getpid(), 42
+
+    def make(self, pid, uids=None, nnp=0, seccomp=0, labels=None, own_namespaces=HOST_NAMESPACES_ALL):
+        uids = [os.getuid()] * 4 if uids is None else uids
+        status = f"Name:\tapp\nUid:\t{chr(9).join(map(str, uids))}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n"
+        self.write(pid, "status", status)
+        for name, label in (labels or {}).items():
+            os.makedirs(os.path.dirname(os.path.join(self.root.name, str(pid), name)), exist_ok=True)
+            self.write(pid, name, label)
+        os.makedirs(os.path.join(self.root.name, str(pid), "ns"), exist_ok=True)
+        for kind in proc.HOST_NAMESPACES:
+            if pid == self.OWN or kind not in own_namespaces:
+                self.write(pid, f"ns/{kind}", "")
+            else:
+                # The same inode as restore's own: the same namespace.
+                os.link(
+                    os.path.join(self.root.name, str(self.OWN), "ns", kind),
+                    os.path.join(self.root.name, str(pid), "ns", kind),
+                )
+
+    def check(self, own=None, theirs=None):
+        self.make(self.OWN, **(own or {}))
+        if theirs is not False:
+            self.make(self.THEIRS, **(theirs or {}))
+        return proc.is_host_process(self.THEIRS)
 
     def test_a_process_of_this_user_in_this_users_namespaces_is_a_host_process(self):
-        uid = os.getuid()
-        self.assertTrue(self.check([uid, uid, uid, uid]))
+        self.assertTrue(self.check())
 
     def test_another_real_uid_is_not(self):
         uid = os.getuid()
-        self.assertFalse(self.check([uid + 1, uid, uid, uid]))
+        self.assertFalse(self.check(theirs={"uids": [uid + 1, uid, uid, uid]}))
 
     def test_another_effective_uid_is_not(self):
         uid = os.getuid()
-        self.assertFalse(self.check([uid, uid + 1, uid, uid]))
+        self.assertFalse(self.check(theirs={"uids": [uid, uid + 1, uid, uid]}))
 
     def test_fewer_than_two_uids_is_not(self):
-        self.assertFalse(self.check([os.getuid()]))
+        self.assertFalse(self.check(theirs={"uids": [os.getuid()]}))
 
     def test_another_mount_namespace_is_not(self):
-        uid = os.getuid()
-        self.assertFalse(self.check([uid, uid, uid, uid], {"mnt": 4026533500}))
+        self.assertFalse(self.check(theirs={"own_namespaces": ("user",)}))
 
     def test_another_user_namespace_is_not(self):
-        uid = os.getuid()
-        self.assertFalse(self.check([uid, uid, uid, uid], {"user": 4026533499}))
-
-    def test_a_namespace_that_cannot_be_read_is_not(self):
-        uid = os.getuid()
-        self.assertFalse(self.check([uid, uid, uid, uid], {"mnt": None}))
-
-    def test_a_process_whose_status_cannot_be_read_is_not(self):
-        self.assertFalse(self.check(None))
-
-    def test_this_process_is_a_host_process(self):
-        self.assertTrue(proc.is_host_process(os.getpid()))
+        self.assertFalse(self.check(theirs={"own_namespaces": ("mnt",)}))
 
     def test_a_process_that_is_gone_is_not(self):
-        self.assertFalse(proc.is_host_process(2**22 + 1))
+        self.assertFalse(self.check(theirs=False))
 
+    def test_a_seccomp_filter_is_not(self):
+        self.assertFalse(self.check(theirs={"seccomp": 2, "nnp": 1}))
 
-class ReadUids(FakeProc):
+    def test_no_new_privs_is_not(self):
+        """Landlock, like an unprivileged seccomp filter, can only be applied after it."""
+        self.assertFalse(self.check(theirs={"nnp": 1}))
+
+    def test_another_lsm_label_is_not(self):
+        own = {"labels": {"attr/current": "unconfined\n"}}
+        theirs = {"labels": {"attr/current": "snap.notes.notes (enforce)\n"}}
+        self.assertFalse(self.check(own, theirs))
+
+    def test_a_label_of_a_stacked_lsm_counts_too(self):
+        own = {"labels": {"attr/current": "unconfined", "attr/apparmor/current": "unconfined"}}
+        theirs = {"labels": {"attr/current": "unconfined", "attr/apparmor/current": "firefox (enforce)"}}
+        self.assertFalse(self.check(own, theirs))
+
+    def test_the_label_restore_runs_under_is_a_host_process(self):
+        label = {"labels": {"attr/current": "user_u:user_r:user_t:s0\x00"}}
+        self.assertTrue(self.check(label, label))
+
+    def test_a_label_restore_cannot_read_is_not(self):
+        self.assertFalse(self.check({"labels": {"attr/current": "unconfined"}}, {}))
+
     def test_uids_are_read_from_status(self):
         self.write(42, "status", "Name:\tbash\nUid:\t1000\t1001\t1002\t1003\nGid:\t1000\t1000\t1000\t1000\n")
         self.assertEqual(proc.read_uids(42), [1000, 1001, 1002, 1003])
@@ -127,6 +153,14 @@ class ReadUids(FakeProc):
     def test_this_processs_real_and_effective_uid(self):
         with mock.patch.object(proc, "PROC_ROOT", "/proc"):
             self.assertEqual(proc.read_uids(os.getpid())[:2], [os.getuid(), os.geteuid()])
+
+
+class RealProc(unittest.TestCase):
+    def test_this_process_is_a_host_process(self):
+        self.assertTrue(proc.is_host_process(os.getpid()))
+
+    def test_a_process_that_is_gone_is_not(self):
+        self.assertFalse(proc.is_host_process(2**22 + 1))
 
 
 class ReadNamespaceInode(unittest.TestCase):

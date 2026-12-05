@@ -189,7 +189,7 @@ class Compositor:
     def log_tail(self, name, lines=40):
         try:
             with open(os.path.join(self.home, f"{name}.log")) as f:
-                return "".join(f.readlines()[-lines:])
+                return "".join(f.readlines()[-(lines or 0) :])
         except OSError:
             return ""
 
@@ -796,10 +796,15 @@ class LiveRestore(unittest.TestCase):
         with self.subTest("the browser's crashed exit was marked clean before its relaunch"):
             with open(prefs) as f:
                 self.assertEqual(json.load(f)["profile"]["exit_type"], "Normal")
+        launched = [w["cmd"] for w in saved["windows"] if w["spawn"]]
         with self.subTest("no saved command in hyprctl's arguments, which every user can read"):
-            launched = [w["cmd"] for w in saved["windows"] if w["spawn"]]
             self.assertEqual([cmd for cmd in launched if cmd in self.comp.requests()], [])
             self.assertEqual(self.comp.requests().count("exec_cmd"), len(launched))
+        with self.subTest("no saved command in Hyprland's log, which logs what exec_cmd runs"):
+            hyprland_log = self.comp.log_tail("hyprland", lines=None)
+            self.assertEqual([cmd for cmd in launched if cmd in hyprland_log], [])
+        with self.subTest("each launcher took its launch file"):
+            self.assertEqual(glob.glob(os.path.join(self.work, "state", "launch.*.cmd")), [])
 
     def test_the_config_file_is_written_on_first_run_and_an_edit_is_honoured(self):
         """A fresh login has no config file: the first run writes one holding

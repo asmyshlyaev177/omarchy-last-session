@@ -68,6 +68,13 @@ def build_groups(placed: list[Pairing]) -> int:
     return built
 
 
+def restore_fullscreen(placed: list[Pairing]) -> None:
+    """Once the sweep is over: a window that maps onto a workspace with a fullscreen window
+    takes the fullscreen from it, so one that starts slowly would take it from one placed early."""
+    for win, address in placed:
+        placement.apply_fullscreen(win, hypr.quote_window(address))
+
+
 def build_group(tabs: list[Pairing]) -> bool:
     """The first tab becomes a group, and the rest join it in their saved order."""
     if len(tabs) < 2:

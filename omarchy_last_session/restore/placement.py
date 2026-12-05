@@ -38,18 +38,17 @@ def is_out_of_place(win: SavedWindow, client: hypr.Client, origins: hypr.Origins
     # to Steam; left floating it cannot rejoin its group.
     floating_off = bool(client.get("floating")) != bool(win["floating"])
     geometry_off = win["floating"] and get_live_offset(client, origins) != get_saved_offset(win, origins)
-    return misplaced or floating_off or geometry_off or bool(win.get("fullscreen", 0)) or win["pinned"]
+    return misplaced or floating_off or geometry_off or win["pinned"]
 
 
 def place_window(win: SavedWindow, address: str, origins: hypr.Origins, floating: bool = False) -> None:
-    """Move and shape a live window to match its saved state. `floating` says
-    whether it floats right now."""
+    """Move and shape a live window to match its saved state, but for fullscreen, which
+    layout puts back after the sweep. `floating` says whether it floats right now."""
     target = hypr.quote_window(address)
     if win["pinned"]:
         place_pinned_window(win, target, origins)
     else:
         place_on_workspace(win, target, origins, floating)
-    apply_fullscreen(win, target)
 
 
 def apply_fullscreen(win: SavedWindow, target: str) -> None:

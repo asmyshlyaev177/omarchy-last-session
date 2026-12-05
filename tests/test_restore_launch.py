@@ -1,18 +1,22 @@
 import io
 import itertools
 import os
+import shlex
+import signal
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr, proc
+from omarchy_last_session import chromium, cli, config, hypr, proc, session
 from omarchy_last_session.restore import launch
 from tests.helpers import (
-    LAUNCH_READ,
     RestoreHarness,
     StateDirCase,
+    find_launch_argv,
     live_window,
     read_launch_file,
     saved_window,
@@ -55,8 +59,27 @@ SECRET_CMD = "/opt/app --token=hunter2 --profile 'private notes' ]]=]"
 
 
 class PrivateLaunch(RestoreHarness):
-    """hyprctl's arguments are readable by every user and Hyprland's errors quote the start
-    of the Lua, so a saved command reaches the compositor only through an owner-only file."""
+    """hyprctl's arguments are readable by every user, Hyprland's errors quote the start of
+    the Lua, and exec_cmd logs its command and runs it as sh -c's argument. So the compositor
+    gets only the launcher and an owner-only file, from which the launcher takes the command."""
+
+    def test_hyprland_runs_the_launcher_with_the_files_name_alone(self):
+        sent = []
+        with mock.patch.object(hypr, "dispatch", side_effect=lambda lua: sent.append(lua) or True):
+            launch.launch_saved_windows([saved_window("app", cmd=SECRET_CMD)], {}, set())
+        ((program, launcher, command, path),) = [find_launch_argv(lua) for lua in sent]
+        self.assertEqual((program, launcher, command), (sys.executable, config.LAUNCHER, "exec"))
+        self.assertTrue(os.path.isfile(launcher), launcher)
+        self.assertEqual(os.path.dirname(path), config.STATE_DIR)
+
+    def test_after_hyprland_takes_a_launch_the_file_is_the_launchers_to_remove(self):
+        """Removed any sooner, the launcher Hyprland starts would find nothing to run."""
+        before = self.state_files()
+        with mock.patch.object(hypr, "dispatch", return_value=True):
+            launch.exec_saved_command(SECRET_CMD, "{}")
+        (name,) = self.state_files() - before
+        self.assertEqual(launch.take_launch_file(os.path.join(config.STATE_DIR, name)), SECRET_CMD)
+        self.assertEqual(self.state_files(), before)
 
     def test_the_saved_command_is_in_no_lua_sent_to_hyprland(self):
         self.write_session([saved_window("app", cmd=SECRET_CMD)])
@@ -71,9 +94,10 @@ class PrivateLaunch(RestoreHarness):
         seen = []
 
         def read_named_file(lua):
-            path = LAUNCH_READ.search(lua).group(1)
+            path = find_launch_argv(lua)[-1]
             self.assertEqual(os.path.dirname(path), config.STATE_DIR)
-            seen.append((read_launch_file(lua), stat.S_IMODE(os.stat(path).st_mode)))
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            seen.append((read_launch_file(lua), mode))
             return True
 
         before = self.state_files()
@@ -150,6 +174,78 @@ class PrivateLaunch(RestoreHarness):
                 except OSError:
                     pass
                 self.assertEqual(self.state_files(), before)
+
+
+class Launcher(StateDirCase):
+    """The launcher Hyprland starts for a saved window: it takes the command from its launch
+    file and becomes that command, in place."""
+
+    def write_launch(self, cmd):
+        return session.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, cmd)
+
+    def test_the_launcher_becomes_the_saved_program_under_the_pid_hyprland_started(self):
+        """Hyprland applies a launch's workspace and float rules to the window of the pid it
+        started. Python ignores SIGPIPE, and an ignored signal stays ignored across exec, in
+        the app and every shell it starts."""
+        home = self.dir.name
+        self.patch(config, "STATE_DIR", os.path.join(home, ".local", "state", "omarchy-last-session"))
+        report = "echo $$; grep SigIgn /proc/$$/status"
+        path = self.write_launch(shlex.join(["sh", "-c", report]))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+        launcher = subprocess.Popen(
+            [sys.executable, config.LAUNCHER, "exec", path],
+            env=dict(env, HOME=home),
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        out, _ = launcher.communicate(timeout=10)
+        pid, _, ignored = out.split()
+        self.assertEqual(int(pid), launcher.pid)
+        self.assertEqual(int(ignored, 16) & (1 << signal.SIGPIPE - 1 | 1 << signal.SIGXFSZ - 1), 0)
+        self.assertFalse(os.path.exists(path))
+
+    def run_launcher(self, path):
+        with (
+            mock.patch.object(cli.os, "execvp") as execvp,
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            status = cli.main(["exec", path])
+        return status, execvp, err.getvalue()
+
+    def test_the_saved_command_is_split_as_the_shell_split_it(self):
+        _, execvp, _ = self.run_launcher(self.write_launch(SECRET_CMD))
+        argv = ["/opt/app", "--token=hunter2", "--profile", "private notes", "]]=]"]
+        execvp.assert_called_once_with("/opt/app", argv)
+
+    def test_a_file_that_is_not_a_launch_file_is_neither_run_nor_removed(self):
+        """Such as the snapshot itself, which the launcher would otherwise delete."""
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        session.write_private(self.session, "[]")
+        stray = os.path.join(elsewhere.name, "launch.x.cmd")
+        with open(stray, "w") as f:
+            f.write("/opt/app")
+        for path in (self.session, stray):
+            with self.subTest(path=path):
+                status, execvp, _ = self.run_launcher(path)
+                self.assertNotEqual(status, 0)
+                execvp.assert_not_called()
+                self.assertTrue(os.path.exists(path))
+
+    def test_a_program_that_cannot_start_fails_without_naming_its_arguments(self):
+        for cmd, error in (
+            (SECRET_CMD, FileNotFoundError(2, "No such file", "/opt/app")),
+            ("/opt/app 'hunter2", None),
+        ):
+            with self.subTest(cmd=cmd):
+                with (
+                    mock.patch.object(cli.os, "execvp", side_effect=error),
+                    mock.patch.object(sys, "stderr", io.StringIO()) as err,
+                ):
+                    status = cli.main(["exec", self.write_launch(cmd)])
+                self.assertNotEqual(status, 0)
+                self.assertIn("cannot launch", err.getvalue())
+                self.assertNotIn("hunter2", err.getvalue())
 
 
 class RestoreSpawning(RestoreHarness):
@@ -282,7 +378,9 @@ class BrowserBeforeItsWebApps(StateDirCase):
 
         with (
             mock.patch.object(hypr, "get_managed_clients", side_effect=poll),
-            mock.patch.object(hypr, "dispatch", side_effect=lambda lua: sent.append(read_launch_file(lua))),
+            mock.patch.object(
+                hypr, "dispatch", side_effect=lambda lua: sent.append(read_launch_file(lua)) or True
+            ),
             mock.patch.object(chromium, "mark_clean_exit"),
             mock.patch.object(proc, "read_cmdline", return_value=[self.CHROME]),
             mock.patch.object(time, "sleep"),

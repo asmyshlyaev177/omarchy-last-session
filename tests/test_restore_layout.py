@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from omarchy_last_session import hypr
-from omarchy_last_session.restore import layout
+from omarchy_last_session.restore import layout, sweep
 from tests.helpers import RestoreHarness, live_window, saved_window
 
 
@@ -309,7 +309,7 @@ class BuildGroups(unittest.TestCase):
                 self.assertEqual(sent[-1], self.show(shown + 1, "0x0"))
 
     def test_a_shown_tab_that_was_maximized_or_fullscreen_is_so_again(self):
-        """Joining a group clears a window's fullscreen, which the sweep had put back."""
+        """Joining a group clears a window's fullscreen, which restore_fullscreen had put back."""
         for value, mode in ((1, "maximized"), (2, "fullscreen")):
             with self.subTest(mode=mode):
                 tabs = self.tabs(2, shown=1)
@@ -457,10 +457,34 @@ class HeldWorkspacesInRestore(RestoreHarness):
         self.patch(hypr, "query", mock.Mock(return_value=[{"id": 1, "name": "1"}, {"id": 2, "name": "2"}]))
         self.write_session([saved_window("code", ws=2, monitor_name="DP-2")])
         emitted = self.run_restore([{}, {"0xa": live_window("code", ws=2)}])
-        self.assertEqual(emitted[0], "hold")
-        self.assertIn("exec_cmd", emitted[1])
+        # A killed restore's holds go first: they keep their workspaces alive until Hyprland
+        # exits, and the new ones replace the only handles to them.
+        self.assertEqual(emitted[:2], ["release", "hold"])
+        self.assertIn("exec_cmd", emitted[2])
         self.assertIn("workspace.move", emitted[-2])
         self.assertEqual(emitted[-1], "release")
+
+    def test_fullscreen_is_put_back_once_every_window_has_turned_up(self):
+        """A window that maps onto a workspace with a fullscreen window takes the fullscreen
+        from it, so a window that is slow to start would take it from one placed early."""
+        real_sweep = sweep.sweep
+
+        def sweep_then_mark(*args):
+            result = real_sweep(*args)
+            self.timeline.append("every window has turned up")
+            return result
+
+        self.patch(sweep, "sweep", mock.Mock(side_effect=sweep_then_mark))
+        self.write_session([saved_window("game", ws=1, fullscreen=2), saved_window("slow", ws=1, at=(9, 0))])
+        game_alone = {"0xa": live_window("game", ws=1)}
+        emitted = self.run_restore(
+            [{}, game_alone, game_alone, dict(game_alone, **{"0xb": live_window("slow", ws=1)})],
+            sweep_timeout=30,
+        )
+        fullscreen = [i for i, lua in enumerate(emitted) if "window.fullscreen" in lua]
+        self.assertEqual(len(fullscreen), 1, emitted)
+        self.assertIn("address:0xa", emitted[fullscreen[0]])
+        self.assertGreater(fullscreen[0], emitted.index("every window has turned up"), emitted)
 
     def test_a_monitor_is_switched_to_its_saved_workspace_after_the_moves(self):
         self.hold_and_release_into_timeline()

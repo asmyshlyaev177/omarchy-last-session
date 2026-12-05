@@ -87,13 +87,20 @@ class PlaceWindow(unittest.TestCase):
         self.assertFalse(any("monitor =" in e for e in emitted), emitted)
         self.assertTrue(any("x = 330, y = 485" in e for e in emitted), emitted)
 
+    def test_fullscreen_waits_for_the_sweep_to_end(self):
+        """Put back once every window has turned up, by layout.restore_fullscreen."""
+        emitted = self.emit(saved_window("x", fullscreen=2, ws=9))
+        self.assertFalse(any("fullscreen" in lua for lua in emitted), emitted)
+
     def test_fullscreen_bit_selects_fullscreen_mode(self):
-        emitted = " ".join(self.emit(saved_window("x", fullscreen=2)))
-        self.assertIn("mode = 'fullscreen'", emitted)
+        with mock.patch.object(hypr, "dispatch") as dispatched:
+            placement.apply_fullscreen(saved_window("x", fullscreen=2), "'address:0xaa'")
+        self.assertIn("mode = 'fullscreen'", dispatched.call_args.args[0])
 
     def test_maximized_state_is_not_reported_as_fullscreen(self):
-        emitted = " ".join(self.emit(saved_window("x", fullscreen=1)))
-        self.assertIn("mode = 'maximized'", emitted)
+        with mock.patch.object(hypr, "dispatch") as dispatched:
+            placement.apply_fullscreen(saved_window("x", fullscreen=1), "'address:0xaa'")
+        self.assertIn("mode = 'maximized'", dispatched.call_args.args[0])
 
     def test_tiled_plain_window_only_moves(self):
         emitted = self.emit(saved_window("x"))

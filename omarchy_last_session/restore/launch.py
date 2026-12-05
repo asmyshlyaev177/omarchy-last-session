@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import glob
 import os
+import shlex
+import sys
 import time
 
 from omarchy_last_session import chromium, config, hypr, log, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
+# The command restore's launcher takes: it reads a launch file and becomes its command.
+EXEC_COMMAND = "exec"
 # Every launch has a file of its own, so concurrent restores never read or remove another's command.
 LAUNCH_PREFIX, LAUNCH_SUFFIX = "launch.", ".cmd"
 # A dispatch gives up within hyprctl's 10 s timeout, so an older file is a crashed run's leftover.
@@ -55,18 +59,38 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
 
 
 def exec_saved_command(cmd: str, rules: str) -> bool:
-    """The compositor reads the command from an owner-only file, so it is in no request:
-    hyprctl's arguments are readable by every user, and Hyprland's errors quote the Lua."""
+    """Hyprland starts the launcher with the name of an owner-only file holding the command,
+    so the command is in no request, log line or shell: hyprctl's arguments are readable by
+    every user, Hyprland's errors quote the Lua, and exec_cmd logs its command and runs it
+    as sh -c's argument."""
     try:
         path = session.create_private(LAUNCH_PREFIX, LAUNCH_SUFFIX, cmd)
     except OSError as e:
         # Never in the Lua instead: that is the leak the file exists to prevent.
         warn(f"cannot write a launch file in {config.STATE_DIR}, so a window is not launched: {e}")
         return False
+    handoff = shlex.join([sys.executable, config.LAUNCHER, EXEC_COMMAND, path])
+    is_launched = False
     try:
-        return hypr.dispatch(f"hl.dsp.exec_cmd(io.open({hypr.quote_lua(path)}):read('a'), {rules})")
+        is_launched = hypr.dispatch(f"hl.dsp.exec_cmd({hypr.quote_lua(handoff)}, {rules})")
+        return is_launched
     finally:
-        os.unlink(path)
+        # A launched file is the launcher's to remove, once it has read it.
+        if not is_launched:
+            os.unlink(path)
+
+
+def take_launch_file(path: str) -> str:
+    """The command in a launch file, which reading removes. Any other file is refused, so the
+    launcher never runs or removes the snapshot or a file outside the state directory."""
+    name = os.path.basename(path)
+    is_launch_file = name.startswith(LAUNCH_PREFIX) and name.endswith(LAUNCH_SUFFIX)
+    if os.path.dirname(os.path.abspath(path)) != config.STATE_DIR or not is_launch_file:
+        raise ValueError(f"{path} is not a launch file")
+    with session.open_private(path) as f:
+        command = f.read()
+    os.unlink(path)
+    return command
 
 
 def remove_stale_launch_files() -> None:

@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -19,7 +20,7 @@ import unittest
 from unittest import mock
 
 from omarchy_last_session import chromium, config, hypr, notification, proc, relaunch, restore, session
-from omarchy_last_session.restore import layout
+from omarchy_last_session.restore import launch, layout
 
 # Brave's real command line, as Chromium reports it: one argument holding the
 # whole thing, because it rewrites argv to set the process title.
@@ -226,6 +227,7 @@ class StateDirCase(unittest.TestCase):
         self.patch(config, "RESTORED_INSTANCE_FILE", self.restored_instance)
         self.patch(config, "KITTY_SESSION_FILE", os.path.join(path, "kitty-{pid}.session"))
         self.patch(config, "KITTY_SESSION_GLOB", os.path.join(path, "kitty-*.session"))
+        self.patch(config, "RESTORE_LOCK_FILE", os.path.join(path, "restore.lock"))
 
     def patch(self, target, name, value):
         patcher = mock.patch.object(target, name, value)
@@ -251,16 +253,25 @@ class StateDirCase(unittest.TestCase):
             return session.save_session()
 
 
-LAUNCH_READ = re.compile(r"io\.open\('([^'\\]*)'\):read\('a'\)")
+EXEC_CMD = re.compile(r"hl\.dsp\.exec_cmd\('((?:[^'\\]|\\.)*)'")
+
+
+def find_launch_argv(lua):
+    """The shell command an exec_cmd hands Hyprland, split as its sh -c splits it."""
+    match = EXEC_CMD.search(lua)
+    if match is None:
+        return None
+    return shlex.split(re.sub(r"\\(.)", r"\1", match.group(1)))
 
 
 def read_launch_file(lua):
-    """A launch as Hyprland runs it: the command it reads from the named file in place of the read."""
-    read = LAUNCH_READ.search(lua)
-    if read is None:
+    """A launch as Hyprland runs it: the launcher takes the saved command from the file its
+    handoff names, shown in the handoff's place."""
+    argv = find_launch_argv(lua)
+    if argv is None:
         return lua
-    with open(read.group(1), encoding="utf-8") as f:
-        return lua.replace(read.group(0), f"[[{f.read()}]]")
+    command = launch.take_launch_file(argv[-1])
+    return EXEC_CMD.sub(lambda _: f"hl.dsp.exec_cmd([[{command}]]", lua, count=1)
 
 
 class RestoreHarness(StateDirCase):
@@ -311,6 +322,7 @@ class RestoreHarness(StateDirCase):
         def record(lua):
             self.raw_lua.append(lua)
             sent.append(read_launch_file(lua))
+            return True
 
         # Stands in for the real one, which would raise a toast on the machine
         # the suite runs on.

@@ -1,5 +1,6 @@
 """The restore pass as a whole: when it runs, the snapshot copy it keeps, and what it leaves out."""
 
+import fcntl
 import io
 import os
 import stat
@@ -234,6 +235,44 @@ class RestoredInstanceFile(RestoreHarness):
         path = os.path.join(os.path.dirname(self.restored_instance), "elsewhere")
         os.makedirs(path)
         return path
+
+
+class OneRestoreAtATime(RestoreHarness):
+    """Two restores would each launch every window, and both claim the same login and the
+    same compositor-wide workspace holds. A manual restore can start during the login one,
+    and a shell restart starts a second login one."""
+
+    SIGNATURE = {"HYPRLAND_INSTANCE_SIGNATURE": "abc_1_2"}
+
+    def setUp(self):
+        super().setUp()
+        self.write_session([saved_window("code")])
+
+    def restore_while_another_runs(self, is_login=False):
+        """What a restore does while another process holds the restore lock."""
+        os.makedirs(config.STATE_DIR, exist_ok=True)
+        fd = os.open(config.RESTORE_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with (
+            mock.patch.dict(os.environ, self.SIGNATURE),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            emitted = self.run_restore([{}], is_login=is_login)
+        return emitted, err.getvalue()
+
+    def test_a_restore_started_during_another_launches_nothing_and_says_so(self):
+        emitted, err = self.restore_while_another_runs()
+        self.assertEqual(emitted, [])
+        self.assertIn("another restore is running", err)
+
+    def test_a_login_restore_started_during_another_leaves_the_login_unclaimed(self):
+        self.restore_while_another_runs(is_login=True)
+        self.assertFalse(os.path.exists(self.restored_instance))
+
+    def test_restores_one_after_another_both_run(self):
+        self.assertNotEqual(self.run_restore([{}]), [])
+        self.assertNotEqual(self.run_restore([{}]), [])
 
 
 class RestoreKeepsACopy(RestoreHarness):

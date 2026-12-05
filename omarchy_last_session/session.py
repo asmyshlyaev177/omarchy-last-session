@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import glob
 import json
 import os
@@ -251,6 +252,20 @@ def create_private(prefix: str, suffix: str, text: str) -> str:
         os.unlink(path)
         raise
     return path
+
+
+def try_lock_private(path: str) -> int | None:
+    """The descriptor holding an exclusive flock on a state file, which closing it drops, or
+    None while another process holds it. The kernel drops it when the holder exits, however
+    it exits, so a killed holder leaves nothing behind."""
+    ensure_private_state_dir()
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def open_private(path: str) -> TextIO:
