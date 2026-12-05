@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 
 from omarchy_last_session import config, hypr, notification, session, warn
 from omarchy_last_session.restore import launch, layout, sweep
@@ -61,10 +62,20 @@ def restore_session(is_login: bool = False) -> None:
     if lock is None:
         warn("another restore is running, skipping")
         return
+    # Stopped by SIGTERM, as systemd stops the shell and the session, Python would skip every finally below.
+    previous = signal.signal(signal.SIGTERM, raise_exit)
     try:
+        # Holds a killed restore left on, which the lock says no running one owns; before
+        # every check, since a later restore can stop at any of them.
+        layout.release_workspaces()
         restore_alone(is_login)
     finally:
+        signal.signal(signal.SIGTERM, previous)
         os.close(lock)
+
+
+def raise_exit(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
 
 
 def restore_alone(is_login: bool) -> None:
@@ -81,8 +92,6 @@ def restore_alone(is_login: bool) -> None:
         return
     session.keep_restore_copy()
     with show_toast(windows):
-        # Holds a killed restore left on: the lock says no running one owns them.
-        layout.release_workspaces()
         layout.hold_workspaces(windows)
         try:
             restore_windows(windows, already_open)
@@ -117,7 +126,7 @@ def describe_missing(
     win: session.SavedWindow, placed: list[Pairing], missing: list[session.SavedWindow]
 ) -> str:
     cls, workspace = win["class"], win["workspace"].get("id")
-    line = f"no window turned up for {cls} '{win.get('title', '')}' from workspace {workspace}"
+    line = f"no window turned up for {cls} from workspace {workspace}"
     reopened = sum(entry["class"] == cls for entry, _ in placed)
     if cls not in config.SESSION_KEEPING_CLASSES or not reopened:
         return line

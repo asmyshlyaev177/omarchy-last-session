@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from omarchy_last_session import proc
+from omarchy_last_session import hypr, proc
 from tests.helpers import pretend_host_process
 
 
@@ -60,12 +60,18 @@ HOST_NAMESPACES_ALL = proc.HOST_NAMESPACES
 
 
 class IsHostProcess(FakeProc):
-    """Only a process of this user in this session's mount and user namespaces, and confined
-    no more than restore itself, may have its command line replayed at login. Seccomp,
-    Landlock (which needs no_new_privs) and an LSM label confine a process that shares the
-    host's uid and namespaces, and its command line is its own to rewrite."""
+    """Only a process of this user in the compositor's mount and user namespaces, with no
+    seccomp filter or no_new_privs and the compositor's LSM labels, may have its command line
+    replayed at login: the compositor is what starts the replay. Each of those confines a
+    process that shares the host's uid and namespaces, and its command line is its own to rewrite."""
 
-    OWN, THEIRS = os.getpid(), 42
+    OWN, THEIRS = 7, 42
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(hypr, "read_compositor_pid", return_value=self.OWN)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def make(self, pid, uids=None, nnp=0, seccomp=0, labels=None, own_namespaces=HOST_NAMESPACES_ALL):
         uids = [os.getuid()] * 4 if uids is None else uids
@@ -79,7 +85,7 @@ class IsHostProcess(FakeProc):
             if pid == self.OWN or kind not in own_namespaces:
                 self.write(pid, f"ns/{kind}", "")
             else:
-                # The same inode as restore's own: the same namespace.
+                # The same inode as the compositor's: the same namespace.
                 os.link(
                     os.path.join(self.root.name, str(self.OWN), "ns", kind),
                     os.path.join(self.root.name, str(pid), "ns", kind),
@@ -121,6 +127,21 @@ class IsHostProcess(FakeProc):
         """Landlock, like an unprivileged seccomp filter, can only be applied after it."""
         self.assertFalse(self.check(theirs={"nnp": 1}))
 
+    def test_a_seccomp_filter_is_not_even_when_the_compositor_runs_under_one(self):
+        """/proc shows only the mode, so two different filters look the same."""
+        confined = {"seccomp": 2, "nnp": 1}
+        self.assertFalse(self.check(confined, confined))
+
+    def test_no_new_privs_is_not_even_when_the_compositor_runs_under_it(self):
+        """Landlock rules do not show in /proc at all."""
+        self.assertFalse(self.check({"nnp": 1}, {"nnp": 1}))
+
+    def test_a_status_that_does_not_say_whether_a_filter_runs_is_not(self):
+        self.make(self.OWN)
+        self.make(self.THEIRS)
+        self.write(self.THEIRS, "status", f"Uid:\t{chr(9).join([str(os.getuid())] * 4)}\n")
+        self.assertFalse(proc.is_host_process(self.THEIRS))
+
     def test_another_lsm_label_is_not(self):
         own = {"labels": {"attr/current": "unconfined\n"}}
         theirs = {"labels": {"attr/current": "snap.notes.notes (enforce)\n"}}
@@ -131,12 +152,40 @@ class IsHostProcess(FakeProc):
         theirs = {"labels": {"attr/current": "unconfined", "attr/apparmor/current": "firefox (enforce)"}}
         self.assertFalse(self.check(own, theirs))
 
-    def test_the_label_restore_runs_under_is_a_host_process(self):
+    def test_the_compositors_label_is_a_host_process(self):
         label = {"labels": {"attr/current": "user_u:user_r:user_t:s0\x00"}}
         self.assertTrue(self.check(label, label))
 
     def test_a_label_restore_cannot_read_is_not(self):
         self.assertFalse(self.check({"labels": {"attr/current": "unconfined"}}, {}))
+
+    def test_a_process_with_restores_label_but_not_the_compositors_is_not(self):
+        """Hyprland starts the replay, so restore's own confinement would not apply to it."""
+        compositor, confined = (
+            {"labels": {"attr/current": "unconfined"}},
+            {"labels": {"attr/current": "qs (enforce)"}},
+        )
+        self.make(self.OWN, **compositor)
+        self.make(os.getpid(), **confined)
+        self.assertFalse(self.check(compositor, confined))
+
+    def test_a_process_in_restores_namespaces_but_not_the_compositors_is_not(self):
+        self.make(self.OWN)
+        self.make(os.getpid(), own_namespaces=())
+        self.make(self.THEIRS, own_namespaces=())
+        for kind in proc.HOST_NAMESPACES:
+            os.unlink(os.path.join(self.root.name, str(self.THEIRS), "ns", kind))
+            os.link(
+                os.path.join(self.root.name, str(os.getpid()), "ns", kind),
+                os.path.join(self.root.name, str(self.THEIRS), "ns", kind),
+            )
+        self.assertFalse(proc.is_host_process(self.THEIRS))
+
+    def test_nothing_is_a_host_process_when_the_compositor_is_unknown(self):
+        self.make(self.OWN)
+        self.make(self.THEIRS)
+        with mock.patch.object(hypr, "read_compositor_pid", return_value=None):
+            self.assertFalse(proc.is_host_process(self.THEIRS))
 
     def test_uids_are_read_from_status(self):
         self.write(42, "status", "Name:\tbash\nUid:\t1000\t1001\t1002\t1003\nGid:\t1000\t1000\t1000\t1000\n")
@@ -156,8 +205,9 @@ class IsHostProcess(FakeProc):
 
 
 class RealProc(unittest.TestCase):
-    def test_this_process_is_a_host_process(self):
-        self.assertTrue(proc.is_host_process(os.getpid()))
+    def test_a_process_like_the_compositor_is_a_host_process(self):
+        with mock.patch.object(hypr, "read_compositor_pid", return_value=os.getppid()):
+            self.assertTrue(proc.is_host_process(os.getpid()))
 
     def test_a_process_that_is_gone_is_not(self):
         self.assertFalse(proc.is_host_process(2**22 + 1))

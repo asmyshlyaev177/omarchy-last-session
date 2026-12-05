@@ -64,16 +64,16 @@ def place_new_arrivals(
 
 
 def watch_titles(in_play: dict[str, hypr.Client], watched: dict[str, Sighting], now: float) -> None:
-    """Logs the title each window turns up with and every change after it: a
-    browser titles a window long before its page has loaded."""
+    """Logs each window turning up and each title change after it, never the title itself: the
+    journal is readable beyond this user, and a terminal's title is often its command line."""
     for address, client in in_play.items():
         cls, title, before = client.get("class", ""), client.get("title", ""), watched.get(address)
         if before is None:
-            log(f"{cls} {address} turned up on workspace {client['workspace'].get('id')} titled '{title}'")
+            log(f"{cls} {address} turned up on workspace {client['workspace'].get('id')}")
             watched[address] = Sighting(now, title)
             continue
         if title != before.title:
-            log(f"{cls} {address} is now titled '{title}'")
+            log(f"{cls} {address} changed its title")
         watched[address] = Sighting(before.first_seen, title, titles.has_title_settled(before.title, title))
 
 
@@ -130,8 +130,7 @@ def place_arrival(entry: SavedWindow, address: str, client: hypr.Client, origins
 def describe_pairing(entry: SavedWindow, address: str, client: hypr.Client, fixing: bool) -> str:
     command, title, _ = pairing.score_fit(entry, client, pairing.get_client_argv(client))
     return (
-        f"{client.get('class', '')} {address} '{client.get('title', '')}'"
-        f" on workspace {client['workspace'].get('id')}"
-        f" is the saved '{entry.get('title', '')}' from workspace {entry['workspace'].get('id')}"
+        f"{client.get('class', '')} {address} on workspace {client['workspace'].get('id')}"
+        f" is the saved window from workspace {entry['workspace'].get('id')}"
         f" (command {command}, title {title:.2f}); {'placing it' if fixing else 'already in place'}"
     )

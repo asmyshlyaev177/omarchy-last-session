@@ -23,11 +23,13 @@ def hold_workspaces(windows: list[SavedWindow]) -> int:
         return 0
     # No monitor: each is made on the focused one, as a window landing on it would.
     # Made on its saved monitor, it changed what a monitor fell back to once its workspace moved away.
-    rules = ", ".join(
-        f"hl.workspace_rule({{ workspace = {hypr.quote_lua(selector)}, persistent = true }})"
-        for selector in held
+    selectors = ", ".join(hypr.quote_lua(selector) for selector in held)
+    # Each rule is kept as it is made: one Hyprland rejects ends the call, and a rule made
+    # before it that is not kept stays on until Hyprland exits.
+    hypr.eval_lua(
+        f"{HOLDS} = {{}} for _, ws in ipairs({{ {selectors} }}) do"
+        f" table.insert({HOLDS}, hl.workspace_rule({{ workspace = ws, persistent = true }})) end"
     )
-    hypr.eval_lua(f"{HOLDS} = {{ {rules} }}")
     return len(held)
 
 

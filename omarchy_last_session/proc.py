@@ -7,12 +7,15 @@ import os
 from collections import deque
 from collections.abc import Collection
 
+from omarchy_last_session import hypr
+
 PROC_ROOT = "/proc"
 # A process in another mount or user namespace sees other files under the same paths.
 HOST_NAMESPACES = ("mnt", "user")
-# Confinement that leaves a process in the host's namespaces: a seccomp filter, no_new_privs
-# (which Landlock and an unprivileged seccomp filter require), and the label of each LSM.
-CONFINEMENT_STATUS = ("NoNewPrivs", "Seccomp")
+# Confinement /proc shows only as a flag, never its policy: a seccomp filter, and no_new_privs,
+# which Landlock and an unprivileged filter require. Equal flags can hide different policies.
+UNVERIFIABLE_CONFINEMENT = ("NoNewPrivs", "Seccomp")
+# An LSM label names the policy itself, so the compositor's own, which the replay runs under, is safe.
 LSM_LABELS = ("attr/current", "attr/apparmor/current", "attr/smack/current")
 
 
@@ -116,14 +119,14 @@ def read_uids(pid: int) -> list[int] | None:
         return None
 
 
-def read_confinement(pid: int) -> tuple[str | None, ...] | None:
-    """What confines pid besides namespaces; None for a process that is gone."""
+def is_unconfined_by_flags(pid: int) -> bool:
+    """No seccomp filter and no no_new_privs; False for a process that is gone."""
     status = read_status(pid)
-    if status is None:
-        return None
-    return tuple(status.get(field) for field in CONFINEMENT_STATUS) + tuple(
-        read_lsm_label(pid, name) for name in LSM_LABELS
-    )
+    return status is not None and all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
+
+
+def read_lsm_labels(pid: int) -> tuple[str | None, ...]:
+    return tuple(read_lsm_label(pid, name) for name in LSM_LABELS)
 
 
 def read_lsm_label(pid: int, name: str) -> str | None:
@@ -136,17 +139,17 @@ def read_lsm_label(pid: int, name: str) -> str | None:
 
 
 def is_host_process(pid: int) -> bool:
-    """Whether pid runs as this user in this session's mount and user namespaces, confined
-    no more than restore itself: the only processes whose command line may be replayed
-    outside any sandbox."""
+    """Whether pid runs as this user in the compositor's namespaces, under no confinement the
+    compositor lacks: the only processes whose command line the compositor may start again."""
     uids = read_uids(pid)
-    if uids is None or uids[:2] != [os.getuid()] * 2:
+    compositor = hypr.read_compositor_pid()
+    if compositor is None or uids is None or uids[:2] != [os.getuid()] * 2:
         return False
-    if read_confinement(pid) != read_confinement(os.getpid()):
+    if not is_unconfined_by_flags(pid) or read_lsm_labels(pid) != read_lsm_labels(compositor):
         return False
-    return all(is_in_own_namespace(pid, kind) for kind in HOST_NAMESPACES)
+    return all(is_in_namespace_of(compositor, pid, kind) for kind in HOST_NAMESPACES)
 
 
-def is_in_own_namespace(pid: int, kind: str) -> bool:
-    own = read_namespace_inode(os.getpid(), kind)
-    return own is not None and read_namespace_inode(pid, kind) == own
+def is_in_namespace_of(reference: int, pid: int, kind: str) -> bool:
+    expected = read_namespace_inode(reference, kind)
+    return expected is not None and read_namespace_inode(pid, kind) == expected

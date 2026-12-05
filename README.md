@@ -153,7 +153,7 @@ journalctl --user -t omarchy-shell -b | grep omarchy-last-session
 
 | Question | Where to look |
 | --- | --- |
-| What did restore bring back, and where did it put things? | `last-restore.json`, plus the log: each launch, every title a window showed until it was paired, and each pairing with its scores |
+| What did restore bring back, and where did it put things? | `last-restore.json`, with each window's saved title, plus the log: each launch, each window as it turned up and changed its title, and each pairing with its scores. The log never shows a title |
 | What did the last shutdown save? | `last-shutdown.json`, written by `shutdown` only |
 | Nothing came back | `session.json`. An empty window list means the desktop was empty for ten seconds before shutdown |
 | A window did not come back | the log names it |

@@ -3,6 +3,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -43,6 +44,43 @@ def reply_with(stdout, request):
         mock.patch.object(sys, "stderr", io.StringIO()) as err,
     ):
         return request(), err.getvalue()
+
+
+class UndecodableReply(unittest.TestCase):
+    def test_a_title_that_is_not_utf8_is_read_with_a_stand_in_character(self):
+        """A window sets its own title, and one bad byte must not fail every save, restore and shutdown."""
+        with tempfile.TemporaryDirectory() as bin_dir:
+            hyprctl = os.path.join(bin_dir, "hyprctl")
+            with open(hyprctl, "w") as f:
+                f.write('#!/bin/sh\nprintf \'[{"title": "a\\377b"}]\'\n')
+            os.chmod(hyprctl, 0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
+                self.assertEqual(hypr.query("clients"), [{"title": "a\ufffdb"}])
+
+
+class CompositorPid(unittest.TestCase):
+    def read_with_lock(self, text):
+        with tempfile.TemporaryDirectory() as runtime:
+            directory = os.path.join(runtime, "hypr", "abc_1_2")
+            os.makedirs(directory)
+            if text is not None:
+                with open(os.path.join(directory, "hyprland.lock"), "w") as f:
+                    f.write(text)
+            environ = {"HYPRLAND_INSTANCE_SIGNATURE": "abc_1_2", "XDG_RUNTIME_DIR": runtime}
+            with mock.patch.dict(os.environ, environ):
+                return hypr.read_compositor_pid()
+
+    def test_the_pid_is_the_first_line_of_the_instances_lock_file(self):
+        self.assertEqual(self.read_with_lock("2088\nwayland-1\n"), 2088)
+
+    def test_no_lock_file_or_no_pid_in_it_gives_none(self):
+        self.assertIsNone(self.read_with_lock(None))
+        self.assertIsNone(self.read_with_lock("wayland-1\n"))
+
+    def test_outside_hyprland_there_is_none(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+            self.assertIsNone(hypr.read_compositor_pid())
 
 
 class DispatchReporting(unittest.TestCase):

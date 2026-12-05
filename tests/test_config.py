@@ -1,10 +1,12 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from omarchy_last_session import config, hypr, session
+from omarchy_last_session.restore import launch
 from tests.helpers import ConfigFileCase
 
 
@@ -281,6 +283,15 @@ class WhatUsersType(ConfigFileCase):
     def test_a_relative_state_dir_is_taken_from_home(self):
         self.reload_with({"state_dir": ".cache/sessions"})
         self.assertEqual(config.STATE_DIR, os.path.join(config.HOME, ".cache/sessions"))
+
+    def test_a_state_dir_spelled_with_a_trailing_slash_or_dots_still_launches_its_windows(self):
+        """The launcher accepts only a launch file in the state directory, so the two spellings
+        of that directory, the configured one and the one a path resolves to, must agree."""
+        for spelling in ("{}/state/", "{}//state", "{}/other/../state"):
+            with self.subTest(spelling), tempfile.TemporaryDirectory() as root:
+                self.reload_with({"state_dir": spelling.format(root)})
+                path = session.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, "foot")
+                self.assertEqual(launch.take_launch_file(path), "foot")
 
     def test_an_empty_list_means_none(self):
         self.reload_with({"session_keeping": [], "tui_programs": []})

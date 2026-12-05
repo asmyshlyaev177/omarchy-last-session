@@ -317,7 +317,8 @@ def apply(settings: Settings) -> None:
     global RESTORED_INSTANCE_FILE, RESTORE_LOCK_FILE
     # A relative path is taken from home, so every command resolves it alike whatever its cwd.
     state_dir = os.path.expanduser(settings["state_dir"])
-    STATE_DIR = os.path.join(HOME, state_dir) if state_dir else DEFAULT_STATE_DIR
+    # Normalized as the launcher's check of a launch file's directory spells it.
+    STATE_DIR = os.path.normpath(os.path.join(HOME, state_dir) if state_dir else DEFAULT_STATE_DIR)
     SESSION_FILE = os.path.join(STATE_DIR, "session.json")
     DISABLE_FLAG = os.path.join(STATE_DIR, "disabled")
     RESTORED_INSTANCE_FILE = os.path.join(STATE_DIR, "restored-instance")

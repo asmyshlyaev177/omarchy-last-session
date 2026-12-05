@@ -1,4 +1,8 @@
 import io
+import os
+import shutil
+import signal
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -413,22 +417,41 @@ class HeldWorkspaces(unittest.TestCase):
             action()
         return [c.args[0] for c in eval_lua.call_args_list]
 
-    def test_workspaces_yet_to_exist_are_held_numbered_first_in_one_call(self):
-        windows = [
-            saved_window("a", ws=10, monitor_name="DP-9"),
-            dict(saved_window("b", monitor_name="HDMI-A-1"), workspace={"id": -1337, "name": "Home"}),
-            saved_window("c", ws=4, monitor_name="DP-9"),
-            saved_window("d", ws=10, monitor_name="DP-9"),
-        ]
-        self.assertEqual(
-            self.sent_by(lambda: layout.hold_workspaces(windows)),
-            [
-                f"{layout.HOLDS} = {{"
-                " hl.workspace_rule({ workspace = '4', persistent = true }),"
-                " hl.workspace_rule({ workspace = '10', persistent = true }),"
-                " hl.workspace_rule({ workspace = 'name:Home', persistent = true }) }"
-            ],
+    WINDOWS = [
+        saved_window("a", ws=10, monitor_name="DP-9"),
+        dict(saved_window("b", monitor_name="HDMI-A-1"), workspace={"id": -1337, "name": "Home"}),
+        saved_window("c", ws=4, monitor_name="DP-9"),
+        saved_window("d", ws=10, monitor_name="DP-9"),
+    ]
+
+    def run_in_lua(self, failing_rule=None):
+        """Hold, then release, in a real Lua against a stand-in hl; what each rule saw, in order."""
+        lua = shutil.which("lua") or shutil.which("luajit")
+        if lua is None:
+            self.skipTest("no Lua interpreter")
+        stand_in = (
+            "local log, made = {}, 0 hl = { workspace_rule = function(r) made = made + 1"
+            f" if made == {failing_rule or 0} then error('rejected') end"
+            " table.insert(log, 'hold ' .. r.workspace)"
+            " return { set_enabled = function(_, on) table.insert(log, 'off ' .. r.workspace) end } end }"
         )
+        (hold,) = self.sent_by(lambda: layout.hold_workspaces(self.WINDOWS))
+        (release,) = self.sent_by(layout.release_workspaces)
+        script = f"{stand_in} pcall(function() {hold} end) {release} print(table.concat(log, ','))"
+        done = subprocess.run([lua, "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip().split(",")
+
+    def test_workspaces_yet_to_exist_are_held_numbered_first_in_one_call(self):
+        self.assertEqual(len(self.sent_by(lambda: layout.hold_workspaces(self.WINDOWS))), 1)
+        self.assertEqual(
+            self.run_in_lua(),
+            ["hold 4", "hold 10", "hold name:Home", "off 4", "off 10", "off name:Home"],
+        )
+
+    def test_a_rule_hyprland_rejects_leaves_the_ones_before_it_releasable(self):
+        """Lost with the failed call, a rule would keep its workspace until Hyprland exits."""
+        self.assertEqual(self.run_in_lua(failing_rule=2), ["hold 4", "off 4"])
 
     def test_a_workspace_that_already_exists_is_not_held(self):
         windows = [
@@ -463,6 +486,36 @@ class HeldWorkspacesInRestore(RestoreHarness):
         self.assertIn("exec_cmd", emitted[2])
         self.assertIn("workspace.move", emitted[-2])
         self.assertEqual(emitted[-1], "release")
+
+    def test_a_login_restore_that_already_ran_still_switches_off_a_killed_ones_holds(self):
+        """A shell restart kills the login restore mid-pass, and the next one finds the login claimed."""
+        self.hold_and_release_into_timeline()
+        self.write_session([saved_window("code", ws=2)])
+        with open(self.restored_instance, "w") as f:
+            f.write("abc_1_2")
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "abc_1_2"}):
+            self.assertEqual(self.run_restore([{}], is_login=True), ["release"])
+
+    def test_a_restore_that_finds_the_session_populated_still_switches_off_a_killed_ones_holds(self):
+        self.hold_and_release_into_timeline()
+        self.write_session([saved_window("code", ws=2)])
+        busy = {f"0x{i}": live_window("x", ws=1) for i in range(4)}
+        self.assertEqual(self.run_restore([busy]), ["release"])
+
+    def test_a_restore_told_to_stop_switches_off_its_holds(self):
+        """systemd stops restore with SIGTERM when it stops the shell or the session mid-pass."""
+        self.hold_and_release_into_timeline()
+        self.write_session([saved_window("code", ws=2)])
+        # The runner's own handler, so a restore that installs none fails here instead of killing the run.
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, self.fail_on_sigterm))
+        with mock.patch.object(sweep, "sweep", side_effect=lambda *a: os.kill(os.getpid(), signal.SIGTERM)):
+            with self.assertRaises(SystemExit):
+                self.run_restore([{}])
+        self.assertEqual(self.timeline[-2:], ["release", "toast down: Restoring last session…"])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), self.fail_on_sigterm)
+
+    def fail_on_sigterm(self, *_):
+        self.fail("restore left SIGTERM to the runner")
 
     def test_fullscreen_is_put_back_once_every_window_has_turned_up(self):
         """A window that maps onto a workspace with a fullscreen window takes the fullscreen

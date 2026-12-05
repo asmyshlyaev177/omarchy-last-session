@@ -226,9 +226,7 @@ class RivalBrowserWindows(RestoreHarness):
         with mock.patch.object(sys, "stderr", io.StringIO()) as err:
             emitted = self.run_restore([{}] + [landed] * 4 + [{}], sweep_timeout=15)
         self.assertEqual(get_moves(emitted), {"0xj": "3", "0xx": "2"})
-        self.assertIn(
-            f"no window turned up for brave-browser '{self.BYBIT} - Brave' from workspace 1", err.getvalue()
-        )
+        self.assertIn("no window turned up for brave-browser from workspace 1", err.getvalue())
 
     def test_a_title_that_keeps_changing_is_paired_when_the_wait_runs_out(self):
         """Gmail swaps its title back and forth while a message is new."""
@@ -259,7 +257,7 @@ class PairingIsLogged(RestoreHarness):
     """On stdout: it is an account of what was done, and stderr stays empty
     for a restore where nothing went wrong."""
 
-    def test_each_placement_names_both_windows(self):
+    def test_each_placement_names_the_window_and_both_workspaces(self):
         self.write_session([dict(saved_window("brave-browser", ws=4), title="Trade - Brave")])
         landed = {
             "0xaa": {"class": "brave-browser", "workspace": {"id": 1}, "title": "Trade - Brave", "at": [0, 0]}
@@ -270,7 +268,7 @@ class PairingIsLogged(RestoreHarness):
         ):
             self.run_restore([{}, landed], sweep_timeout=5)
         line = next(line for line in out.getvalue().splitlines() if "is the saved" in line)
-        self.assertIn("brave-browser 0xaa 'Trade - Brave' on workspace 1", line)
+        self.assertIn("brave-browser 0xaa on workspace 1", line)
         self.assertIn("from workspace 4", line)
         self.assertIn("placing it", line)
         self.assertEqual(err.getvalue(), "")
@@ -288,8 +286,9 @@ class PairingIsLogged(RestoreHarness):
         out, _ = self.restore_logging([{}], sweep_timeout=0)
         self.assertIn("launched code onto workspace 3", out)
 
-    def test_every_title_a_window_shows_until_it_is_paired_is_logged(self):
-        """In order, with the address that ties the lines of one window together."""
+    def test_every_title_change_until_a_window_is_paired_is_logged_without_the_title(self):
+        """In order, with the address that ties the lines of one window together. The journal is
+        readable beyond this user, and a terminal's title is often the command line it runs."""
         full = "▲ 84388.9 | Trade BTCUSDT | Bybit Perpetual Contracts"
         self.write_session([saved_brave(full, 1, spawn=True), saved_brave("Home / X", 2)])
         views = [{}] + [
@@ -301,13 +300,21 @@ class PairingIsLogged(RestoreHarness):
         self.assertEqual(
             about_b[:3],
             [
-                "brave-browser 0xb turned up on workspace 1 titled 'New Tab - Brave'",
-                "brave-browser 0xb is now titled 'Bybit - Brave'",
-                f"brave-browser 0xb is now titled '{full} - Brave'",
+                "brave-browser 0xb turned up on workspace 1",
+                "brave-browser 0xb changed its title",
+                "brave-browser 0xb changed its title",
             ],
         )
-        self.assertIn("is the saved", about_b[3])
+        self.assertIn("is the saved window from workspace 1", about_b[3])
         self.assertEqual(err, "")
+        for title in ("New Tab", "Bybit", "Home / X"):
+            self.assertNotIn(title, out)
+
+    def test_a_window_that_never_turns_up_is_logged_without_its_title(self):
+        self.write_session([dict(saved_window("foot", ws=4), title="mysql -uroot -pS3cret")])
+        out, err = self.restore_logging([{}], sweep_timeout=2)
+        self.assertIn("no window turned up for foot from workspace 4", err)
+        self.assertNotIn("S3cret", out + err)
 
     def test_a_window_restore_has_no_entry_for_is_not_logged(self):
         self.write_session([saved_brave("Home / X", 2, spawn=True)])
@@ -323,9 +330,7 @@ class PairingIsLogged(RestoreHarness):
         self.write_session([saved_brave("Home / X", 2, spawn=True), saved_brave("JobBot Dashboard", 3)])
         out, err = self.restore_logging([{}, {"0xx": brave_window("Home / X", 1)}], sweep_timeout=6)
         self.assertIn("waited 2 s for brave-browser windows: 1 of 2 turned up, 0 still changing titles", out)
-        self.assertIn(
-            "no window turned up for brave-browser 'JobBot Dashboard - Brave' from workspace 3", err
-        )
+        self.assertIn("no window turned up for brave-browser from workspace 3", err)
 
     def test_a_missing_window_says_whether_its_app_reopened_the_others(self):
         """Brave reopened two of three windows after a logout, 2026-09-25: its own
@@ -341,8 +346,8 @@ class PairingIsLogged(RestoreHarness):
         _, err = self.restore_logging([{}, {"0xx": brave_window("Home / X", 2)}], sweep_timeout=8)
         lines = [line.split(": ", 1)[1] for line in err.splitlines()]
         self.assertIn(
-            "no window turned up for brave-browser 'JobBot Dashboard - Brave' from workspace 3;"
+            "no window turned up for brave-browser from workspace 3;"
             " brave-browser reopened 1 of its 2 windows",
             lines,
         )
-        self.assertIn("no window turned up for code '' from workspace 5", lines)
+        self.assertIn("no window turned up for code from workspace 5", lines)

@@ -142,7 +142,10 @@ def get_shown_tabs() -> set[str]:
 
 
 def _request(verb: str, payload: str) -> str:
-    done = subprocess.run(["hyprctl", verb, payload], capture_output=True, text=True, timeout=10)
+    # Titles are whatever bytes each window set.
+    done = subprocess.run(
+        ["hyprctl", verb, payload], capture_output=True, text=True, errors="replace", timeout=10
+    )
     return done.stdout.strip()
 
 
@@ -209,14 +212,34 @@ class EventStream:
         return any(line.split(b">>", 1)[0] in PLACEMENT_EVENTS for line in lines)
 
 
+def get_instance_dir() -> str | None:
+    """This Hyprland instance's runtime directory; None outside Hyprland."""
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not signature:
+        return None
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime_dir, "hypr", signature)
+
+
+def read_compositor_pid() -> int | None:
+    """The running Hyprland's pid, which its instance's lock file starts with."""
+    instance_dir = get_instance_dir()
+    if instance_dir is None:
+        return None
+    try:
+        with open(os.path.join(instance_dir, "hyprland.lock")) as f:
+            return int(f.readline())
+    except (OSError, ValueError):
+        return None
+
+
 def open_event_stream() -> EventStream | None:
     """Hyprland's event socket, or None, which leaves the daemon on its timer."""
-    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    if not signature:
+    instance_dir = get_instance_dir()
+    if instance_dir is None:
         warn("no Hyprland instance to watch, saving on a timer instead")
         return None
-    path = os.path.join(runtime_dir, "hypr", signature, ".socket2.sock")
+    path = os.path.join(instance_dir, ".socket2.sock")
     try:
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.connect(path)
