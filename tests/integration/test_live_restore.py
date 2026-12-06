@@ -732,6 +732,16 @@ class LiveRestore(unittest.TestCase):
             hidden_pid, "the hidden browser to hold its profile", log=lambda: c.log_tail("hyprland")
         )
 
+    def wait_for_pages(self, pages):
+        """Until windows show every one of `pages`, named as browser_windows names them. A restored
+        page takes its title after its window maps, and in CI's VM that came after restore had
+        exited: the windows were saved as 'dashboard.html - Chromium' (2026-12-06)."""
+
+        def shown():
+            return {page for w in self.comp.clients() for word, page in PAGE_WORDS if word in w["title"]}
+
+        wait_for(lambda: set(pages) <= shown(), f"the windows to show {sorted(pages)}")
+
     def restore_after_reboot(self, state, pages):
         """Logs out once Chromium has written `pages` to its session file, then logs back
         in and restores from `state`."""
@@ -783,10 +793,12 @@ class LiveRestore(unittest.TestCase):
             self.assertEqual(launches, [(app["class"], True), ("chromium", False)])
 
         pages = ("dashboard.html", "article.html")
+        titles = {w["title"] for w in saved["windows"]}
         for state, state_after in (("state", "state-1"), ("state-1", "state-2")):
             self.restore_after_reboot(state, pages)
-            # A web app's window maps titled with its URL, and its page's title comes later.
-            wait_for(lambda: app_title in {w["title"] for w in c.clients()}, "the web app's page")
+            # A window maps titled with its URL and its page's title comes later: the web app's
+            # always, and in CI's VM a browser window's after restore had exited (2026-12-06).
+            wait_for(lambda: titles <= {w["title"] for w in c.clients()}, "every window's page")
             restored = self.snapshot("save", state_after)
             self.assertEqual(windows_by_page(restored), windows_by_page(saved), c.requests())
 
@@ -1088,7 +1100,7 @@ class LiveRestore(unittest.TestCase):
         trade = open_page("trade.html")
         # workspace 3 is created on the focused monitor, MON-A
         c.dispatch("hl.dsp.focus({ workspace = 3 })")
-        open_page("dashboard.html")
+        dashboard = open_page("dashboard.html")
         c.dispatch(f"hl.dsp.focus({{ workspace = {other} }})")
         news = open_page("home.html")
         c.dispatch(f"hl.dsp.window.close({{ window = {address(blank)} }})")
@@ -1096,6 +1108,7 @@ class LiveRestore(unittest.TestCase):
             lambda: blank["address"] not in {w["address"] for w in c.clients()}, "the blank window to close"
         )
         wait_for(lambda: "Trade BTCUSDT" in c.window(trade)["title"], "the price to load")
+        wait_for(lambda: c.window(dashboard)["title"].startswith("JobBot"), "the dashboard")
         wait_for(lambda: c.window(news)["title"].startswith("Home / X"), "the news page")
 
         saved = self.snapshot("save", "state")
@@ -1112,6 +1125,7 @@ class LiveRestore(unittest.TestCase):
         c.boot(MONITORS)
         restored = c.run_script("restore", os.path.join(self.work, "state"))
         self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
+        self.wait_for_pages(before)
         after = self.snapshot("save", "state-after")
         self.assertEqual(browser_windows(after), before, restored.stdout)
 
@@ -1149,6 +1163,7 @@ class LiveRestore(unittest.TestCase):
         self.start_hidden_browser()
         restored = c.run_script("restore", os.path.join(self.work, "state"))
         self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
+        self.wait_for_pages(before)
         after = self.snapshot("save", "state-after")
         self.assertEqual(browser_windows(after), before, restored.stdout)
 
