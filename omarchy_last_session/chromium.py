@@ -22,6 +22,14 @@ SINGLETON_LOCK = "SingletonLock"
 LOCK_TARGET = re.compile(r"(?P<host>.+)-(?P<pid>[0-9]+)")
 
 
+def prepare_restore(cls: str, cmd: str) -> None:
+    """A browser still holding the profile rewrites its Preferences itself, from what it read at its
+    start, so restore writes them only once no browser holds the profile."""
+    quit_hidden_browser(cls, cmd)
+    if find_profile_owner(cls, cmd) is None:
+        mark_clean_exit(cls, cmd)
+
+
 def mark_clean_exit(cls: str, cmd: str) -> int:
     user_data_dir = find_user_data_dir(cls, cmd)
     if user_data_dir is None:
@@ -69,13 +77,20 @@ def quit_hidden_browser(cls: str, cmd: str) -> None:
     """Omarchy 4.6 keeps the default browser running with no window from login on. Running, it
     takes the launch as a new window and ignores --restore-last-session. Quit, it leaves its last
     session as it was (checked with Chromium 158, 2026-12-06), for the launch to restore."""
-    pid = find_profile_owner(cls, cmd)
-    if pid is None or any(c.get("pid") == pid for c in hypr.query("clients")):
+    if not find_hidden_browser(cls, cmd):
         return
     log(f"{cls} is running with no window; quitting it so that its launch restores its session")
     timeout = config.GRACEFUL_QUIT_TIMEOUT
-    if proc.terminate({pid}, timeout):
+    if proc.terminate(lambda: find_hidden_browser(cls, cmd), timeout):
         warn(f"{cls} did not quit in {timeout} s, so it may open a new window, not its session")
+
+
+def find_hidden_browser(cls: str, cmd: str) -> set[int]:
+    """The profile owner, while it has no window: one with a window of its own or of a web app is in use."""
+    pid = find_profile_owner(cls, cmd)
+    if pid is None or any(c.get("pid") == pid for c in hypr.query("clients")):
+        return set()
+    return {pid}
 
 
 def find_profile_owner(cls: str, cmd: str) -> int | None:

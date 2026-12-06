@@ -3,12 +3,14 @@ or nothing, for a process that is gone."""
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import os
+import select
 import signal
 import time
 from collections import deque
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from omarchy_last_session import hypr
 
@@ -23,6 +25,9 @@ UNVERIFIABLE_CONFINEMENT = ("NoNewPrivs", "Seccomp")
 CREDENTIALS = ("Uid", "Gid", "Groups", "CapInh", "CapBnd", "CapAmb")
 # An LSM label names the policy itself, so the compositor's own, which the replay runs under, is safe.
 LSM_LABELS = ("attr/current", "attr/apparmor/current", "attr/smack/current")
+# Python has the pidfd calls only when built against Linux 5.3 headers, and uv's 3.9 was not.
+# Their numbers are the same on every architecture, as for every call Linux added since 5.1.
+SYS_PIDFD_SEND_SIGNAL, SYS_PIDFD_OPEN = 424, 434
 
 
 def read_cmdline(pid: int) -> list[str] | None:
@@ -70,29 +75,76 @@ def list_children(pid: int) -> list[int]:
     return pids
 
 
-def is_alive(pid: int) -> bool:
-    """False for a zombie too: it has exited, and only its parent can take it out of /proc."""
+def terminate(find_targets: Callable[[], set[int]], timeout: float) -> set[int]:
+    """SIGTERM the processes find_targets names and wait for them to exit; the pids still alive at
+    the timeout. Each is pinned with a pidfd, then found again, and signalled through the pidfd, so
+    a process that took a pid over after it was found is never signalled."""
+    pins = open_pidfds(find_targets())
     try:
-        with open(f"{PROC_ROOT}/{pid}/stat") as f:
-            return f.read().rpartition(")")[2].split()[:1] != ["Z"]
+        targets = find_targets()
+        signalled = {pid: fd for pid, fd in pins.items() if pid in targets and send_sigterm(fd)}
+        return wait_for_exit(signalled, timeout)
+    finally:
+        for fd in pins.values():
+            os.close(fd)
+
+
+def open_pidfds(pids: set[int]) -> dict[int, int]:
+    """A pidfd names the one process it was opened for, even once another process has its pid."""
+    pins: dict[int, int] = {}
+    for pid in pids:
+        try:
+            pins[pid] = pidfd_open(pid)
+        except OSError:
+            # Gone, or a kernel before 5.3: a process that cannot be pinned is never signalled.
+            continue
+    return pins
+
+
+def send_sigterm(pidfd: int) -> bool:
+    try:
+        pidfd_send_signal(pidfd, signal.SIGTERM)
+        return True
     except OSError:
         return False
 
 
-def terminate(pids: set[int], timeout: float) -> set[int]:
-    """SIGTERM each and wait for them to exit; the pids still alive at the timeout."""
-    signalled: set[int] = set()
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-            signalled.add(pid)
-        except OSError:
-            continue
-    deadline = time.time() + timeout
-    while signalled and time.time() < deadline:
-        time.sleep(0.25)
-        signalled = {pid for pid in signalled if is_alive(pid)}
-    return signalled
+def pidfd_open(pid: int) -> int:
+    if hasattr(os, "pidfd_open"):
+        return os.pidfd_open(pid)
+    return call_kernel(SYS_PIDFD_OPEN, pid, 0)
+
+
+def pidfd_send_signal(pidfd: int, signum: int) -> None:
+    if hasattr(signal, "pidfd_send_signal"):
+        signal.pidfd_send_signal(pidfd, signum)
+        return
+    call_kernel(SYS_PIDFD_SEND_SIGNAL, pidfd, signum, 0, 0)
+
+
+def call_kernel(number: int, *args: int) -> int:
+    """syscall(2) reads each argument as a long, and a plain int would leave half of one unset."""
+    result: int = ctypes.CDLL(None, use_errno=True).syscall(*(ctypes.c_long(a) for a in (number, *args)))
+    if result == -1:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return result
+
+
+def wait_for_exit(pins: dict[int, int], timeout: float) -> set[int]:
+    """A pidfd turns readable once its process exits, a zombie not yet reaped included."""
+    poller = select.poll()
+    running: dict[int, int] = {}
+    for pid, fd in pins.items():
+        poller.register(fd, select.POLLIN)
+        running[fd] = pid
+    deadline = time.monotonic() + timeout
+    while running and time.monotonic() < deadline:
+        # A negative timeout would make poll wait for ever.
+        for fd, _ in poller.poll(max(0.0, deadline - time.monotonic()) * 1000):
+            poller.unregister(fd)
+            del running[fd]
+    return set(running.values())
 
 
 def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:

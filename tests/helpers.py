@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -146,6 +147,20 @@ def write_flatpak_instance(
     with open(os.path.join(instance, "info"), "w") as f:
         f.write(info)
     return instance
+
+
+def start_process(test, cmdline="cat", ignore_term=False):
+    """A process whose command line reads `cmdline` in one piece, as Chromium's does, and which
+    only the test can end while SIGTERM is ignored. It is killed and reaped when the test ends."""
+    script = ('trap "" TERM; ' if ignore_term else "") + 'exec -a "$1" cat'
+    process = subprocess.Popen(["bash", "-c", script, "bash", cmdline], stdin=subprocess.PIPE)
+    test.addCleanup(process.wait)
+    test.addCleanup(process.stdin.close)
+    test.addCleanup(process.kill)
+    deadline = time.time() + 5
+    while proc.read_cmdline(process.pid) != [cmdline] and time.time() < deadline:
+        time.sleep(0.01)
+    return process
 
 
 def write_executable(path):
@@ -292,8 +307,7 @@ class RestoreHarness(StateDirCase):
         # one monitor by default: the placement pass stays a no-op
         self.patch(hypr, "query", mock.Mock(return_value=[]))
         # never touch a real browser profile, or quit the browser of the machine the suite runs on
-        self.patch(chromium, "mark_clean_exit", mock.Mock(return_value=0))
-        self.patch(chromium, "quit_hidden_browser", mock.Mock())
+        self.patch(chromium, "prepare_restore", mock.Mock())
         # held workspaces have tests of their own; here they would only shift
         # every other line of Lua along
         self.patch(layout, "hold_workspaces", mock.Mock(return_value=0))
@@ -306,7 +320,7 @@ class RestoreHarness(StateDirCase):
 
     def run_restore(self, clients_sequence, sweep_timeout=0, is_login=False):
         """Every line of Lua restore sent, dispatched or evaluated, and each
-        browser it quit or whose profile it marked as cleanly exited, in order. `timeline` has
+        browser whose profile it prepared for the launch, in order. `timeline` has
         the toast going up and down among them, and `toast_seconds` how long
         the toast asked to stay.
 
@@ -348,13 +362,8 @@ class RestoreHarness(StateDirCase):
             mock.patch.object(hypr, "eval_lua", side_effect=record),
             mock.patch.object(
                 chromium,
-                "mark_clean_exit",
-                side_effect=lambda cls, cmd: sent.append(f"mark_clean_exit {cls} {cmd}"),
-            ),
-            mock.patch.object(
-                chromium,
-                "quit_hidden_browser",
-                side_effect=lambda cls, cmd: sent.append(f"quit_hidden_browser {cls} {cmd}"),
+                "prepare_restore",
+                side_effect=lambda cls, cmd: sent.append(f"prepare_restore {cls} {cmd}"),
             ),
         ):
             restore.restore_session(is_login=is_login)

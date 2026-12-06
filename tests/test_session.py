@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import signal
 import sys
 import time
 import unittest
@@ -15,6 +16,7 @@ from tests.helpers import (
     mode_of,
     pretend_runnable,
     saved_window,
+    start_process,
 )
 
 
@@ -495,42 +497,33 @@ class QuitSessionKeepingApps(unittest.TestCase):
     """Chromium only keeps its tabs if it exits cleanly, so shutdown has to
     signal it and wait rather than let the compositor kill it."""
 
-    def quit(self, clients, timeout, alive, kill=None):
-        """Returns (pids still alive at the end, pids signalled)."""
-        with (
-            mock.patch.object(hypr, "query", return_value=clients),
-            mock.patch.object(os, "kill", side_effect=kill) as killed,
-            mock.patch.object(proc, "is_alive", return_value=alive),
-            mock.patch.object(time, "sleep"),
-            mock.patch.object(time, "time", side_effect=[0, 1, 2]),
-        ):
-            stubborn = session.quit_session_keeping_apps(timeout=timeout)
-        return stubborn, sorted(c.args[0] for c in killed.call_args_list)
+    def quit(self, apps, timeout=5):
+        """The pids reported alive at the timeout, with a window of each class in `apps` open."""
+        clients = [client(cls, pid=app.pid) for cls, app in apps.items()]
+        with mock.patch.object(hypr, "query", return_value=clients):
+            return session.quit_session_keeping_apps(timeout=timeout)
 
     def test_signals_only_session_keeping_apps(self):
-        clients = [
-            client("brave-browser", pid=11),
-            client("com.mitchellh.ghostty", pid=22),
-            client("org.gnome.Nautilus", pid=33),
-            client("code", pid=44),
-        ]
-        _, signalled = self.quit(clients, timeout=0, alive=False)
+        classes = ("brave-browser", "com.mitchellh.ghostty", "org.gnome.Nautilus", "code")
+        apps = {cls: start_process(self) for cls in classes}
+        self.assertEqual(self.quit(apps), set())
+        time.sleep(0.1)
         self.assertEqual(
-            signalled,
-            [11, 44],
+            {cls: app.poll() for cls, app in apps.items()},
+            {
+                "brave-browser": -signal.SIGTERM,
+                "com.mitchellh.ghostty": None,
+                "org.gnome.Nautilus": None,
+                "code": -signal.SIGTERM,
+            },
             "Code has to be asked to quit too, or the folder opened last is never written",
         )
 
     def test_reports_apps_that_outlive_the_timeout(self):
-        stubborn, _ = self.quit([client("brave-browser", pid=11)], timeout=1, alive=True)
-        self.assertEqual(stubborn, {11})
-
-    def test_reports_nothing_when_everything_exits(self):
-        stubborn, _ = self.quit([client("brave-browser", pid=11)], timeout=5, alive=False)
-        self.assertEqual(stubborn, set())
+        app = start_process(self, ignore_term=True)
+        self.assertEqual(self.quit({"brave-browser": app}, timeout=0.3), {app.pid})
 
     def test_a_process_that_is_already_gone_is_not_reported(self):
-        stubborn, _ = self.quit(
-            [client("brave-browser", pid=11)], timeout=5, alive=True, kill=ProcessLookupError
-        )
-        self.assertEqual(stubborn, set())
+        # Above the largest pid_max, so no process ever has it.
+        gone = mock.Mock(pid=2**22 + 1)
+        self.assertEqual(self.quit({"brave-browser": gone}), set())

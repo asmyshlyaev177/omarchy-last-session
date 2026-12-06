@@ -7,7 +7,6 @@ import json
 import os
 import signal
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -15,8 +14,8 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr, proc
-from tests.helpers import client, mode_of, pretend_runnable
+from omarchy_last_session import chromium, config, hypr
+from tests.helpers import client, mode_of, pretend_runnable, start_process
 
 
 class ProfileCase(unittest.TestCase):
@@ -175,11 +174,9 @@ class TamperedProfile(ProfileCase):
         self.assertIn("is not a regular file", err.getvalue())
 
 
-class QuitHiddenBrowser(ProfileCase):
-    """Omarchy 4.6 keeps the default browser running with no window from login on, and a running
-    Chromium takes a launch as a new window and ignores --restore-last-session: Brave came back as
-    one New Tab window, or none (2026-12-06). That browser is asked to quit before the launch, and
-    nothing else the profile's lock may name is touched."""
+class RunningBrowserCase(ProfileCase):
+    """Real processes stand in for the browser, named as Brave names itself, and the profile's
+    lock names whichever the test says."""
 
     BRAVE = "/opt/brave-bin/brave --ozone-platform=wayland --no-startup-window --keep-alive-for-test"
     CMD = "/opt/brave-bin/brave --ozone-platform=wayland --restore-last-session"
@@ -193,17 +190,7 @@ class QuitHiddenBrowser(ProfileCase):
         self.addCleanup(patcher.stop)
 
     def start(self, cmdline, ignore_term=False):
-        """A process whose command line reads `cmdline`, in one piece as Brave's does, and
-        which only its parent can end while SIGTERM is ignored."""
-        script = ('trap "" TERM; ' if ignore_term else "") + 'exec -a "$1" cat'
-        process = subprocess.Popen(["bash", "-c", script, "bash", cmdline], stdin=subprocess.PIPE)
-        self.addCleanup(process.wait)
-        self.addCleanup(process.stdin.close)
-        self.addCleanup(process.kill)
-        deadline = time.time() + 5
-        while proc.read_cmdline(process.pid) != [cmdline] and time.time() < deadline:
-            time.sleep(0.01)
-        return process
+        return start_process(self, cmdline, ignore_term)
 
     def lock(self, target, user_data=None):
         os.symlink(target, os.path.join(user_data or self.user_data, chromium.SINGLETON_LOCK))
@@ -224,6 +211,13 @@ class QuitHiddenBrowser(ProfileCase):
     def assert_running(self, process):
         time.sleep(0.1)
         self.assertIsNone(process.poll())
+
+
+class QuitHiddenBrowser(RunningBrowserCase):
+    """Omarchy 4.6 keeps the default browser running with no window from login on, and a running
+    Chromium takes a launch as a new window and ignores --restore-last-session: Brave came back as
+    one New Tab window, or none (2026-12-06). That browser is asked to quit before the launch, and
+    nothing else the profile's lock may name is touched."""
 
     def test_a_browser_running_with_no_window_is_asked_to_quit(self):
         browser = self.start(self.BRAVE)
@@ -284,3 +278,42 @@ class QuitHiddenBrowser(ProfileCase):
             _, err = self.quit()
         self.assert_running(browser)
         self.assertIn("brave-browser", err)
+
+
+class PrepareRestore(RunningBrowserCase):
+    """A running browser rewrites its Preferences from what it read at its start, so a mark written
+    while it runs is lost, and the write can undo a change the browser had just made."""
+
+    def prepare(self):
+        """The profile's Preferences, as they are once the browser of CMD was prepared."""
+        path = self.write_prefs("Default", {"profile": {"exit_type": "Crashed"}, "theme": "dark"})
+        with (
+            pretend_runnable(),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+            mock.patch.object(config, "GRACEFUL_QUIT_TIMEOUT", 0.3),
+        ):
+            chromium.prepare_restore("brave-browser", self.CMD)
+        return self.read_prefs(path)
+
+    def test_a_profile_no_browser_holds_is_marked(self):
+        self.assertEqual(self.prepare(), {"profile": {"exit_type": "Normal"}, "theme": "dark"})
+
+    def test_a_profile_is_marked_once_its_hidden_browser_has_quit(self):
+        browser = self.start(self.BRAVE)
+        self.lock_for(browser)
+        self.assertEqual(self.prepare()["profile"], {"exit_type": "Normal"})
+        self.assertEqual(browser.wait(5), -signal.SIGTERM)
+
+    def test_a_profile_whose_browser_will_not_quit_is_not_written(self):
+        browser = self.start(self.BRAVE, ignore_term=True)
+        self.lock_for(browser)
+        self.assertEqual(self.prepare()["profile"], {"exit_type": "Crashed"})
+        self.assert_running(browser)
+
+    def test_a_profile_whose_browser_has_a_window_is_not_written(self):
+        browser = self.start(self.BRAVE)
+        self.lock_for(browser)
+        self.clients = [client("brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default", pid=browser.pid)]
+        self.assertEqual(self.prepare()["profile"], {"exit_type": "Crashed"})
+        self.assert_running(browser)

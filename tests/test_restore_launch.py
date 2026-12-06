@@ -280,41 +280,33 @@ class RestoreSpawning(RestoreHarness):
 
 
 class BrowserRelaunch(RestoreHarness):
-    """Chromium refuses to restore its session after an unclean exit, and a
-    browser the power menu killed has recorded one, so its profiles are marked
-    as cleanly exited before it is launched."""
+    """Chromium restores its session only when it starts, and only after a clean exit, so a browser's
+    profile is prepared for that before the browser is launched: tests in test_chromium say how."""
 
-    def test_a_browser_running_hidden_is_quit_then_marked_cleanly_exited_before_its_launch(self):
-        """Omarchy 4.6 keeps the browser running with no window, and only a browser that
-        starts reads --restore-last-session."""
-        self.write_session([saved_window("brave-browser", cmd="/opt/brave-bin/brave --restore-last-session")])
+    def test_a_browser_profile_is_prepared_before_its_launch(self):
+        cmd = "/opt/brave-bin/brave --restore-last-session"
+        self.write_session([saved_window("brave-browser", cmd=cmd)])
         emitted = self.run_restore([{}])
-        self.assertEqual(
-            emitted[:2],
-            [
-                "quit_hidden_browser brave-browser /opt/brave-bin/brave --restore-last-session",
-                "mark_clean_exit brave-browser /opt/brave-bin/brave --restore-last-session",
-            ],
-        )
-        self.assertIn("exec_cmd", emitted[2])
+        self.assertEqual(emitted[0], f"prepare_restore brave-browser {cmd}")
+        self.assertIn("exec_cmd", emitted[1])
 
     def test_a_browser_already_running_is_left_alone(self):
         """Its profile is in use, and the launch only adds a window to it."""
         self.write_session([saved_window("brave-browser")])
         already = {"0xb": {"class": "brave-browser", "workspace": {"id": 1}, "at": [0, 0], "floating": False}}
         emitted = self.run_restore([already, already])
-        self.assertFalse(any(e.startswith(("mark_clean_exit", "quit_hidden_browser")) for e in emitted))
+        self.assertFalse(any(e.startswith("prepare_restore") for e in emitted))
 
-    def test_other_apps_are_not_marked(self):
+    def test_other_apps_are_not_prepared(self):
         self.write_session([saved_window("code"), saved_window("foot")])
-        self.assertFalse(any(e.startswith("mark_clean_exit") for e in self.run_restore([{}])))
+        self.assertFalse(any(e.startswith("prepare_restore") for e in self.run_restore([{}])))
 
-    def test_one_browser_process_is_marked_once(self):
+    def test_one_browser_process_is_prepared_once(self):
         self.write_session(
             [saved_window("brave-browser", ws=1), saved_window("brave-browser", ws=2, spawn=False)]
         )
-        marks = [e for e in self.run_restore([{}]) if e.startswith("mark_clean_exit")]
-        self.assertEqual(len(marks), 1)
+        prepared = [e for e in self.run_restore([{}]) if e.startswith("prepare_restore")]
+        self.assertEqual(len(prepared), 1)
 
 
 class LaunchedInParallel(RestoreHarness):
@@ -387,7 +379,8 @@ class BrowserBeforeItsWebApps(StateDirCase):
             mock.patch.object(
                 hypr, "dispatch", side_effect=lambda lua: sent.append(read_launch_file(lua)) or True
             ),
-            mock.patch.object(chromium, "mark_clean_exit"),
+            # never touch a real browser profile, or quit the browser of the machine the suite runs on
+            mock.patch.object(chromium, "prepare_restore"),
             mock.patch.object(proc, "read_cmdline", return_value=[self.CHROME]),
             mock.patch.object(time, "sleep"),
             mock.patch.object(time, "time", side_effect=itertools.count(1001)),

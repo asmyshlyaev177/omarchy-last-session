@@ -298,9 +298,12 @@ def open_private(path: str) -> TextIO:
 def quit_session_keeping_apps(timeout: float = config.GRACEFUL_QUIT_TIMEOUT) -> set[int]:
     """SIGTERM them so they write their session out, rather than let the power
     menu close their windows. Returns the pids still alive at the timeout."""
-    pids = {
+    return proc.terminate(find_session_keeping_apps, timeout)
+
+
+def find_session_keeping_apps() -> set[int]:
+    return {
         c["pid"]
         for c in hypr.query("clients")
         if c.get("class") in config.SESSION_KEEPING_CLASSES and c.get("pid", -1) > 0
     }
-    return proc.terminate(pids, timeout)

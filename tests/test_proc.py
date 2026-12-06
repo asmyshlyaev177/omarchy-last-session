@@ -1,12 +1,50 @@
+import contextlib
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
 from omarchy_last_session import hypr, proc
-from tests.helpers import pretend_host_process
+from tests.helpers import pretend_host_process, start_process
+
+PIDFD_CALLS = ((os, "pidfd_open"), (signal, "pidfd_send_signal"))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Runs as root of a user and pid namespace of its own, where the next pid can be chosen: the
+# target is pinned, then exits, and a new process takes its pid before the target is found again.
+PID_TAKEOVER = r"""
+import subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+from omarchy_last_session import proc
+
+print("ready", flush=True)
+target = subprocess.Popen(["sleep", "60"])
+taker = []
+
+def find_targets():
+    calls.append(None)
+    if len(calls) == 2:
+        target.kill()
+        target.wait()
+        try:
+            with open("/proc/sys/kernel/ns_last_pid", "w") as f:
+                f.write(str(target.pid - 1))
+        except OSError:
+            sys.exit(77)
+        taker.append(subprocess.Popen(["sleep", "60"]))
+        if taker[0].pid != target.pid:
+            sys.exit(77)
+    return {target.pid}
+
+calls = []
+survivors = proc.terminate(find_targets, 1)
+time.sleep(0.2)
+print("survivors", survivors, "taker exit", taker[0].poll(), flush=True)
+sys.exit(0 if survivors == set() and taker[0].poll() is None else 1)
+"""
 
 
 class FakeProc(unittest.TestCase):
@@ -255,21 +293,74 @@ class RealProc(unittest.TestCase):
         self.assertFalse(proc.is_host_process(2**22 + 1))
 
 
-class IsAlive(unittest.TestCase):
-    """A process that waits for SIGTERM to take effect needs to tell an exited process from a
-    running one, and an exited process stays in /proc until its parent reaps it."""
+@contextlib.contextmanager
+def without_pidfd_calls():
+    hidden = {(module, name): getattr(module, name, None) for module, name in PIDFD_CALLS}
+    for module, name in PIDFD_CALLS:
+        if hasattr(module, name):
+            delattr(module, name)
+    try:
+        yield
+    finally:
+        for (module, name), call in hidden.items():
+            if call is not None:
+                setattr(module, name, call)
 
-    def test_a_running_process_is_alive_and_one_that_exited_is_not_even_before_it_is_reaped(self):
-        child = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
-        self.assertTrue(proc.is_alive(child.pid))
-        child.stdin.close()
-        deadline = time.time() + 5
-        while proc.is_alive(child.pid) and time.time() < deadline:
-            time.sleep(0.01)
-        self.assertFalse(proc.is_alive(child.pid))
-        self.assertTrue(os.path.exists(f"/proc/{child.pid}"), "the test needs the child unreaped here")
-        child.wait()
-        self.assertFalse(proc.is_alive(child.pid))
+
+class Terminate(unittest.TestCase):
+    """A pid names whichever process has it now: the one found may have exited and its pid gone to
+    another by the time it is signalled. Only a process pinned, then found again, is signalled."""
+
+    def terminate(self, *answers, timeout=5):
+        """The pids terminate reports alive, when the targets are found as each of `answers` in turn."""
+        found = iter(answers)
+        return proc.terminate(lambda: next(found), timeout)
+
+    def test_a_target_is_signalled_and_waited_for(self):
+        app = start_process(self)
+        self.assertEqual(self.terminate({app.pid}, {app.pid}), set())
+        self.assertEqual(app.poll(), -signal.SIGTERM, "terminate returned before the process exited")
+
+    def test_a_target_that_outlives_the_timeout_is_reported(self):
+        app = start_process(self, ignore_term=True)
+        self.assertEqual(self.terminate({app.pid}, {app.pid}, timeout=0.3), {app.pid})
+        self.assertIsNone(app.poll())
+
+    def test_a_process_found_only_before_or_only_after_the_pinning_is_left_alone(self):
+        for before, after in ((True, False), (False, True)):
+            with self.subTest(found_before=before, found_after=after):
+                app = start_process(self)
+                pids = {app.pid}
+                self.assertEqual(self.terminate(pids if before else set(), pids if after else set()), set())
+                time.sleep(0.1)
+                self.assertIsNone(app.poll())
+
+    def test_a_pid_with_no_process_is_skipped(self):
+        self.assertEqual(self.terminate({2**22 + 1}, {2**22 + 1}), set())
+
+    def test_a_python_built_without_the_pidfd_calls_still_pins_and_signals(self):
+        """uv's Python 3.9 was built against headers older than Linux 5.3 and lacks both."""
+        with without_pidfd_calls():
+            app = start_process(self)
+            self.assertEqual(self.terminate({app.pid}, {app.pid}), set())
+            self.assertEqual(app.poll(), -signal.SIGTERM)
+            self.assertEqual(self.terminate({2**22 + 1}, {2**22 + 1}), set())
+
+    def test_a_pid_taken_over_once_its_process_was_pinned_is_never_signalled(self):
+        namespace = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount", "--mount-proc"]
+        try:
+            done = subprocess.run(
+                [*namespace, sys.executable, "-I", "-c", PID_TAKEOVER, REPO],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except FileNotFoundError:
+            self.skipTest("unshare is not installed")
+        if not done.stdout.startswith("ready") or done.returncode == 77:
+            # GitHub's Ubuntu runners give an unprivileged user namespace no capabilities.
+            self.skipTest(f"no pid namespace whose next pid the test can choose: {done.stderr.strip()}")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class ReadNamespaceInode(unittest.TestCase):
