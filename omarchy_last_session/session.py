@@ -6,7 +6,6 @@ import fcntl
 import glob
 import json
 import os
-import signal
 import stat
 import tempfile
 import time
@@ -304,15 +303,4 @@ def quit_session_keeping_apps(timeout: float = config.GRACEFUL_QUIT_TIMEOUT) -> 
         for c in hypr.query("clients")
         if c.get("class") in config.SESSION_KEEPING_CLASSES and c.get("pid", -1) > 0
     }
-    signalled: set[int] = set()
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-            signalled.add(pid)
-        except OSError:
-            continue
-    deadline = time.time() + timeout
-    while signalled and time.time() < deadline:
-        time.sleep(0.25)
-        signalled = {pid for pid in signalled if proc.is_alive(pid)}
-    return signalled
+    return proc.terminate(pids, timeout)

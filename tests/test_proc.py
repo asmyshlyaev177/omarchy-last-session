@@ -1,5 +1,7 @@
 import os
+import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -251,6 +253,23 @@ class RealProc(unittest.TestCase):
 
     def test_a_process_that_is_gone_is_not(self):
         self.assertFalse(proc.is_host_process(2**22 + 1))
+
+
+class IsAlive(unittest.TestCase):
+    """A process that waits for SIGTERM to take effect needs to tell an exited process from a
+    running one, and an exited process stays in /proc until its parent reaps it."""
+
+    def test_a_running_process_is_alive_and_one_that_exited_is_not_even_before_it_is_reaped(self):
+        child = subprocess.Popen(["cat"], stdin=subprocess.PIPE)
+        self.assertTrue(proc.is_alive(child.pid))
+        child.stdin.close()
+        deadline = time.time() + 5
+        while proc.is_alive(child.pid) and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(proc.is_alive(child.pid))
+        self.assertTrue(os.path.exists(f"/proc/{child.pid}"), "the test needs the child unreaped here")
+        child.wait()
+        self.assertFalse(proc.is_alive(child.pid))
 
 
 class ReadNamespaceInode(unittest.TestCase):

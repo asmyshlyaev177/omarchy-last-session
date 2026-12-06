@@ -1,18 +1,22 @@
-"""Chromium marks its exit as a crash from startup until it quits cleanly, and
-refuses to restore the last session after one. The mark is cleared before a
-relaunch; the session file itself survived the kill."""
+"""Chromium restores its last session only when it starts, and only after a clean exit. Its
+crash mark is cleared before a relaunch, since the session file itself survived the kill, and
+a browser already running with no window is asked to quit first."""
 
 import io
 import json
 import os
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import chromium, config
-from tests.helpers import mode_of
+from omarchy_last_session import chromium, config, hypr, proc
+from tests.helpers import client, mode_of, pretend_runnable
 
 
 class ProfileCase(unittest.TestCase):
@@ -169,3 +173,114 @@ class TamperedProfile(ProfileCase):
             worker.join(timeout=5)
         self.assertEqual(marked, [0], "opening the FIFO blocked")
         self.assertIn("is not a regular file", err.getvalue())
+
+
+class QuitHiddenBrowser(ProfileCase):
+    """Omarchy 4.6 keeps the default browser running with no window from login on, and a running
+    Chromium takes a launch as a new window and ignores --restore-last-session: Brave came back as
+    one New Tab window, or none (2026-12-06). That browser is asked to quit before the launch, and
+    nothing else the profile's lock may name is touched."""
+
+    BRAVE = "/opt/brave-bin/brave --ozone-platform=wayland --no-startup-window --keep-alive-for-test"
+    CMD = "/opt/brave-bin/brave --ozone-platform=wayland --restore-last-session"
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.user_data)
+        self.clients = []
+        patcher = mock.patch.object(hypr, "query", side_effect=lambda what: self.clients)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start(self, cmdline, ignore_term=False):
+        """A process whose command line reads `cmdline`, in one piece as Brave's does, and
+        which only its parent can end while SIGTERM is ignored."""
+        script = ('trap "" TERM; ' if ignore_term else "") + 'exec -a "$1" cat'
+        process = subprocess.Popen(["bash", "-c", script, "bash", cmdline], stdin=subprocess.PIPE)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.kill)
+        deadline = time.time() + 5
+        while proc.read_cmdline(process.pid) != [cmdline] and time.time() < deadline:
+            time.sleep(0.01)
+        return process
+
+    def lock(self, target, user_data=None):
+        os.symlink(target, os.path.join(user_data or self.user_data, chromium.SINGLETON_LOCK))
+
+    def lock_for(self, process, user_data=None):
+        self.lock(f"{socket.gethostname()}-{process.pid}", user_data)
+
+    def quit(self, cmd=CMD):
+        """What was logged and warned while the browser of `cmd` was quit."""
+        with (
+            pretend_runnable(),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            chromium.quit_hidden_browser("brave-browser", cmd)
+        return out.getvalue(), err.getvalue()
+
+    def assert_running(self, process):
+        time.sleep(0.1)
+        self.assertIsNone(process.poll())
+
+    def test_a_browser_running_with_no_window_is_asked_to_quit(self):
+        browser = self.start(self.BRAVE)
+        self.lock_for(browser)
+        _, err = self.quit()
+        self.assertEqual(browser.wait(5), -signal.SIGTERM)
+        self.assertEqual(err, "")
+
+    def test_a_browser_with_a_window_of_its_own_or_of_a_web_app_keeps_running(self):
+        for cls in ("brave-browser", "brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default"):
+            with self.subTest(cls=cls):
+                browser = self.start(self.BRAVE)
+                self.lock_for(browser)
+                self.clients = [client(cls, pid=browser.pid)]
+                self.quit()
+                self.assert_running(browser)
+                os.unlink(os.path.join(self.user_data, chromium.SINGLETON_LOCK))
+
+    def test_the_user_data_dir_flag_names_the_profile_whose_browser_quits(self):
+        elsewhere = os.path.join(self.dir.name, "work profile")
+        os.makedirs(elsewhere)
+        browser = self.start(f"/opt/brave-bin/brave --user-data-dir='{elsewhere}' --no-startup-window")
+        self.lock_for(browser, elsewhere)
+        self.quit(f"/opt/brave-bin/brave --user-data-dir='{elsewhere}' --restore-last-session")
+        self.assertEqual(browser.wait(5), -signal.SIGTERM)
+
+    def test_a_browser_of_another_profile_keeps_running(self):
+        """The lock outlives a browser that crashed, and its pid can come back as another one."""
+        browser = self.start(f"/opt/brave-bin/brave --user-data-dir={self.dir.name}/other")
+        self.lock_for(browser)
+        self.quit()
+        self.assert_running(browser)
+
+    def test_a_lock_naming_another_program_quits_nothing(self):
+        other = self.start("/usr/bin/foot --server")
+        self.lock_for(other)
+        self.quit()
+        self.assert_running(other)
+
+    def test_a_lock_from_another_host_or_unreadable_quits_nothing(self):
+        browser = self.start(self.BRAVE)
+        host = socket.gethostname()
+        for target in (f"elsewhere-{browser.pid}", f"{host}-{browser.pid}x", f"{host}-²", host):
+            with self.subTest(target=target):
+                self.lock(target)
+                self.assertEqual(self.quit(), ("", ""))
+                self.assert_running(browser)
+                os.unlink(os.path.join(self.user_data, chromium.SINGLETON_LOCK))
+
+    def test_a_profile_without_a_lock_or_never_run_is_a_no_op(self):
+        self.assertEqual(self.quit(), ("", ""))
+        self.assertEqual(self.quit("chromium --restore-last-session"), ("", ""))
+
+    def test_a_browser_that_will_not_quit_is_reported(self):
+        browser = self.start(self.BRAVE, ignore_term=True)
+        self.lock_for(browser)
+        with mock.patch.object(config, "GRACEFUL_QUIT_TIMEOUT", 0.3):
+            _, err = self.quit()
+        self.assert_running(browser)
+        self.assertIn("brave-browser", err)

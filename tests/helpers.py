@@ -291,8 +291,9 @@ class RestoreHarness(StateDirCase):
         self.patch(sys, "stderr", io.StringIO())
         # one monitor by default: the placement pass stays a no-op
         self.patch(hypr, "query", mock.Mock(return_value=[]))
-        # never touch a real browser profile
+        # never touch a real browser profile, or quit the browser of the machine the suite runs on
         self.patch(chromium, "mark_clean_exit", mock.Mock(return_value=0))
+        self.patch(chromium, "quit_hidden_browser", mock.Mock())
         # held workspaces have tests of their own; here they would only shift
         # every other line of Lua along
         self.patch(layout, "hold_workspaces", mock.Mock(return_value=0))
@@ -305,7 +306,7 @@ class RestoreHarness(StateDirCase):
 
     def run_restore(self, clients_sequence, sweep_timeout=0, is_login=False):
         """Every line of Lua restore sent, dispatched or evaluated, and each
-        browser profile it marked as cleanly exited, in order. `timeline` has
+        browser it quit or whose profile it marked as cleanly exited, in order. `timeline` has
         the toast going up and down among them, and `toast_seconds` how long
         the toast asked to stay.
 
@@ -349,6 +350,11 @@ class RestoreHarness(StateDirCase):
                 chromium,
                 "mark_clean_exit",
                 side_effect=lambda cls, cmd: sent.append(f"mark_clean_exit {cls} {cmd}"),
+            ),
+            mock.patch.object(
+                chromium,
+                "quit_hidden_browser",
+                side_effect=lambda cls, cmd: sent.append(f"quit_hidden_browser {cls} {cmd}"),
             ),
         ):
             restore.restore_session(is_login=is_login)

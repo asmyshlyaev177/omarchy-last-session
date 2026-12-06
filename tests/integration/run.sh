@@ -42,6 +42,9 @@ use_render_node() {
         echo "no render node Mesa can use under /dev/dri; set OLS_RENDER_NODE, or OLS_VM=1" >&2
         exit 1
     fi
+    # restore saves no window of a process under a seccomp filter, as a desktop session has none.
+    # Podman 6.2 with crun put every process in the container under its default one (2026-12-06).
+    args+=(--security-opt seccomp=unconfined)
     args+=(--device "$node" -e WLR_RENDER_DRM_DEVICE="$node"
            -e OLS_LIVE_TESTS=1 -e OLS_JOBS="$jobs" -e PATH=/work/tests/integration/bin:/usr/local/bin:/usr/bin)
     command=(python3 tests/integration/parallel.py "$@")

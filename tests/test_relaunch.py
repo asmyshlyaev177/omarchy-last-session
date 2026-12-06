@@ -433,6 +433,41 @@ class ChromiumWebApps(unittest.TestCase):
         )
 
 
+class HiddenBrowser(unittest.TestCase):
+    """Omarchy 4.6 starts the default browser at login with no window and opens every window
+    through it, so each window reports that launch's flags. Replayed, they reopened no Brave
+    window at all (2026-12-06)."""
+
+    BRAVE = "/opt/brave-bin/brave"
+    HIDDEN = ("--no-startup-window", "--keep-alive-for-test")
+
+    def setUp(self):
+        pretend_host_process(self)
+
+    def relaunch(self, cls, argv):
+        with pretend_runnable(), mock.patch.object(proc, "read_cmdline", return_value=list(argv)):
+            return relaunch.build_relaunch_command(client(cls, pid=7))
+
+    def test_a_browser_started_hidden_is_relaunched_to_open_its_windows(self):
+        cmd = self.relaunch("brave-browser", [self.BRAVE, "--ozone-platform=wayland", *self.HIDDEN])
+        self.assertEqual(cmd, f"{self.BRAVE} --ozone-platform=wayland --restore-last-session")
+
+    def test_a_flattened_command_line_loses_the_flags_too(self):
+        blob = " ".join([self.BRAVE, "--ozone-platform=wayland", *self.HIDDEN])
+        cmd = self.relaunch("brave-browser", [blob])
+        self.assertEqual(cmd, f"{self.BRAVE} --ozone-platform=wayland --restore-last-session")
+
+    def test_a_web_app_of_a_browser_started_hidden_opens_its_own_window(self):
+        cmd = self.relaunch("brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default", [self.BRAVE, *self.HIDDEN])
+        self.assertEqual(cmd, f"{self.BRAVE} --app-id=hnpfjngllnobngcgfapefoaidbinmjnm")
+
+    def test_an_app_that_is_not_a_browser_keeps_its_flags(self):
+        self.assertEqual(
+            self.relaunch("someapp", ["/usr/bin/someapp", *self.HIDDEN]),
+            "/usr/bin/someapp --no-startup-window --keep-alive-for-test",
+        )
+
+
 class InstalledWebApps(unittest.TestCase):
     """An app installed with the browser's Install button opens with --app-id, and its
     window runs in the browser's process too. Saved with the browser's command line, Brave's

@@ -51,6 +51,7 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
             starting.remove(program)
             wait_for_program(program)
         if win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
+            chromium.quit_hidden_browser(win["class"], win["cmd"])
             chromium.mark_clean_exit(win["class"], win["cmd"])
             starting.add(program)
         exec_saved_command(win["cmd"], build_exec_rules(win, origins))

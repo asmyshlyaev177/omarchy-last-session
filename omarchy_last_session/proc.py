@@ -1,9 +1,12 @@
-"""Readers for /proc. Each returns None, or nothing, for a process that is gone."""
+"""Readers for /proc, and the SIGTERM that waits for what it ends. Each reader returns None,
+or nothing, for a process that is gone."""
 
 from __future__ import annotations
 
 import glob
 import os
+import signal
+import time
 from collections import deque
 from collections.abc import Collection
 
@@ -68,7 +71,28 @@ def list_children(pid: int) -> list[int]:
 
 
 def is_alive(pid: int) -> bool:
-    return os.path.exists(f"{PROC_ROOT}/{pid}")
+    """False for a zombie too: it has exited, and only its parent can take it out of /proc."""
+    try:
+        with open(f"{PROC_ROOT}/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[:1] != ["Z"]
+    except OSError:
+        return False
+
+
+def terminate(pids: set[int], timeout: float) -> set[int]:
+    """SIGTERM each and wait for them to exit; the pids still alive at the timeout."""
+    signalled: set[int] = set()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signalled.add(pid)
+        except OSError:
+            continue
+    deadline = time.time() + timeout
+    while signalled and time.time() < deadline:
+        time.sleep(0.25)
+        signalled = {pid for pid in signalled if is_alive(pid)}
+    return signalled
 
 
 def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:

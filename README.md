@@ -120,7 +120,7 @@ Two tables, one row per window class:
 | Section | Row | Ships with |
 | --- | --- | --- |
 | `[terminals]` | `class = binary, working-directory flag[, flag that runs a program]` | kitty, foot, Alacritty, ghostty |
-| `[chromium-browsers]` | `class = profile directory under ~/.config`; each gets `--restore-last-session` and the clean-exit mark | Brave, Chromium, Chrome, Edge |
+| `[chromium-browsers]` | `class = profile directory under ~/.config`; each gets `--restore-last-session` and the clean-exit mark, and is asked to quit first when it runs with no window, as Omarchy keeps the default browser | Brave, Chromium, Chrome, Edge |
 
 Lists are comma separated. Quotes around a value are dropped, `#` after a value starts a comment, and a `state_dir` that is not absolute is taken from your home. Steam and AppImages need no entry: their command lines cannot be replayed, so each is relaunched through its `.desktop` entry.
 
@@ -185,7 +185,7 @@ The code is the `omarchy_last_session` package; `bin/omarchy-last-session` only 
 | `proc` | the `/proc` readers |
 | `hypr` | `hyprctl` requests, the event socket, Lua quoting, monitor and window views |
 | `relaunch` | recovery of a window's relaunch command |
-| `chromium` | the clean-exit mark a Chromium-based browser needs before it restores its tabs |
+| `chromium` | what a Chromium-based browser needs before it restores its tabs: the clean-exit mark, and no copy of it running with no window |
 | `kitty` | a kitty instance's tabs and splits, rendered as a session file |
 | `session` | the snapshot file, the daemon's schedule, the graceful quit at shutdown |
 | `restore` | the restore pass |

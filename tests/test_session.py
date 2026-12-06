@@ -500,7 +500,7 @@ class QuitSessionKeepingApps(unittest.TestCase):
         with (
             mock.patch.object(hypr, "query", return_value=clients),
             mock.patch.object(os, "kill", side_effect=kill) as killed,
-            mock.patch.object(os.path, "exists", return_value=alive),
+            mock.patch.object(proc, "is_alive", return_value=alive),
             mock.patch.object(time, "sleep"),
             mock.patch.object(time, "time", side_effect=[0, 1, 2]),
         ):

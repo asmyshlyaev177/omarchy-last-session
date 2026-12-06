@@ -48,6 +48,9 @@ CHROMIUM_FLAGS = (
     "--no-sandbox --disable-gpu --disable-dev-shm-usage --password-store=basic"
     " --no-first-run --no-default-browser-check --ozone-platform=wayland"
 )
+# How Omarchy 4.6's omarchy-browser-prewarm starts the browser at login: with no window, and
+# kept running after its last window closes.
+HIDDEN_START_FLAGS = "--no-startup-window --keep-alive-for-test"
 # Pages shaped like the ones that swapped monitors on the desktop.
 BROWSER_PAGES = {
     # Bybit titles its page with the site's name until the price loads, then
@@ -710,6 +713,25 @@ class LiveRestore(unittest.TestCase):
             saved = f.read()
         return all(page.encode() in saved for page in pages)
 
+    def start_hidden_browser(self):
+        """Starts Chromium with no window, as Omarchy 4.6's omarchy-browser-prewarm does at
+        login, and returns its pid once it holds its profile and takes other launches' windows."""
+        c = self.comp
+        c.dispatch(f"hl.dsp.exec_cmd([[{CHROMIUM} {CHROMIUM_FLAGS} {HIDDEN_START_FLAGS}]])")
+        lock = os.path.join(c.home, ".config", "chromium", "SingletonLock")
+
+        def hidden_pid():
+            # A browser that quit can leave its lock behind, naming a process that is gone.
+            try:
+                pid = int(os.readlink(lock).rpartition("-")[2])
+                return pid if is_running(pid) and "--no-startup-window" in " ".join(read_argv(pid)) else None
+            except (OSError, ValueError):
+                return None
+
+        return wait_for(
+            hidden_pid, "the hidden browser to hold its profile", log=lambda: c.log_tail("hyprland")
+        )
+
     def restore_after_reboot(self, state, pages):
         """Logs out once Chromium has written `pages` to its session file, then logs back
         in and restores from `state`."""
@@ -1088,6 +1110,43 @@ class LiveRestore(unittest.TestCase):
         wait_for(lambda: not is_running(trade["pid"]), "Chromium to exit with its compositor")
 
         c.boot(MONITORS)
+        restored = c.run_script("restore", os.path.join(self.work, "state"))
+        self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
+        after = self.snapshot("save", "state-after")
+        self.assertEqual(browser_windows(after), before, restored.stdout)
+
+    def test_a_browser_omarchy_keeps_running_hidden_comes_back_with_its_windows(self):
+        """Omarchy 4.6 starts the browser with no window at login and opens every window through
+        it. Saved with that launch's --no-startup-window, Brave's windows reopened nothing, and at
+        the next login restore's launch went to that login's hidden Brave, which ignores
+        --restore-last-session and opened one New Tab window (2026-12-06)."""
+        c = self.comp
+        c.boot(MONITORS)
+        other = int(c.shown_workspaces()["MON-B"])
+        self.write_browser_pages()
+        hidden = self.start_hidden_browser()
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        dashboard = c.open_window(f"{CHROMIUM} {CHROMIUM_FLAGS} --new-window file://{c.home}/dashboard.html")
+        c.dispatch(f"hl.dsp.focus({{ workspace = {other} }})")
+        news = c.open_window(f"{CHROMIUM} {CHROMIUM_FLAGS} --new-window file://{c.home}/article.html")
+        self.assertEqual(
+            {dashboard["pid"], news["pid"]}, {hidden}, "the windows should be the hidden browser's"
+        )
+        wait_for(lambda: c.window(dashboard)["title"].startswith("JobBot"), "the dashboard")
+        wait_for(lambda: c.window(news)["title"].startswith("Brent oil"), "the news page")
+
+        pages = ("dashboard.html", "article.html")
+        wait_for(lambda: self.has_chromium_saved(pages), "Chromium to write its profile")
+        # What the plugin's Logout row runs: the browser quits with its windows written down.
+        saved = self.snapshot("shutdown", "state")
+        before = browser_windows(saved)
+        self.assertEqual(before, {"dashboard": (1, "MON-A"), "news": (other, "MON-B")})
+        wait_for(lambda: not is_running(hidden), "the hidden browser to quit")
+        self.assertTrue(self.has_chromium_saved(pages))
+        c.shutdown()
+
+        c.boot(MONITORS)
+        self.start_hidden_browser()
         restored = c.run_script("restore", os.path.join(self.work, "state"))
         self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
         after = self.snapshot("save", "state-after")

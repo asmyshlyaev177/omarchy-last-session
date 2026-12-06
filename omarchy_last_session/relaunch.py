@@ -18,6 +18,9 @@ APP_FLAG = "--app="
 APP_ID_FLAG = "--app-id="
 # Flags that open one window as an app rather than the browser.
 APP_FLAG_PREFIXES = (APP_FLAG, APP_ID_FLAG)
+# Omarchy 4.6's omarchy-browser-prewarm starts the browser with no window and opens every window
+# through it, so every window reports these; replayed, they reopen no window at all.
+HIDDEN_START_FLAGS = ("--no-startup-window", "--keep-alive-for-test")
 # The Wayland app id Chromium gives a window opened with --app=<url>: host and
 # path joined by "_", every "/" turned into "_", then the profile directory.
 WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__.*)-(?P<profile>[^-]+)$")
@@ -37,7 +40,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
         return shlex.join([config.TERMINALS[cls][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
         return build_terminal_command(pid, cls)
-    argv = fit_app_flags(drop_per_run_args(unflatten_argv(read_relaunch_argv(pid))), cls)
+    argv = fit_launch_flags(drop_per_run_args(unflatten_argv(read_relaunch_argv(pid))), cls)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
@@ -64,15 +67,15 @@ def is_appimage_file(path: str) -> bool:
     return os.path.isabs(path) and not is_in_appimage_mount(path) and is_runnable(path)
 
 
-def fit_app_flags(argv: list[str], cls: str) -> list[str]:
+def fit_launch_flags(argv: list[str], cls: str) -> list[str]:
     """A Chromium browser is one process for all its windows, and its command
-    line is that of the launch that started it: when that was a web app, every
-    window reports the app's flag. A browser window drops it, and a web app
-    window gets its own back from its class."""
+    line is that of the launch that started it: a web app's flag, or the hidden
+    start's. Every window drops them, and a web app window gets its own flag
+    back from its class."""
     own = find_own_app_flag(cls, argv)
     if own is None and cls not in config.CHROMIUM_BROWSERS:
         return argv
-    kept = [arg for arg in argv if not arg.startswith(APP_FLAG_PREFIXES)]
+    kept = [arg for arg in argv if not arg.startswith(APP_FLAG_PREFIXES) and arg not in HIDDEN_START_FLAGS]
     return kept + [own] if own else kept
 
 

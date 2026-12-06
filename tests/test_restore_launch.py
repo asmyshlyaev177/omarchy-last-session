@@ -284,20 +284,26 @@ class BrowserRelaunch(RestoreHarness):
     browser the power menu killed has recorded one, so its profiles are marked
     as cleanly exited before it is launched."""
 
-    def test_a_browser_is_marked_cleanly_exited_before_its_launch(self):
+    def test_a_browser_running_hidden_is_quit_then_marked_cleanly_exited_before_its_launch(self):
+        """Omarchy 4.6 keeps the browser running with no window, and only a browser that
+        starts reads --restore-last-session."""
         self.write_session([saved_window("brave-browser", cmd="/opt/brave-bin/brave --restore-last-session")])
         emitted = self.run_restore([{}])
         self.assertEqual(
-            emitted[0], "mark_clean_exit brave-browser /opt/brave-bin/brave --restore-last-session"
+            emitted[:2],
+            [
+                "quit_hidden_browser brave-browser /opt/brave-bin/brave --restore-last-session",
+                "mark_clean_exit brave-browser /opt/brave-bin/brave --restore-last-session",
+            ],
         )
-        self.assertIn("exec_cmd", emitted[1])
+        self.assertIn("exec_cmd", emitted[2])
 
     def test_a_browser_already_running_is_left_alone(self):
         """Its profile is in use, and the launch only adds a window to it."""
         self.write_session([saved_window("brave-browser")])
         already = {"0xb": {"class": "brave-browser", "workspace": {"id": 1}, "at": [0, 0], "floating": False}}
         emitted = self.run_restore([already, already])
-        self.assertFalse(any(e.startswith("mark_clean_exit") for e in emitted))
+        self.assertFalse(any(e.startswith(("mark_clean_exit", "quit_hidden_browser")) for e in emitted))
 
     def test_other_apps_are_not_marked(self):
         self.write_session([saved_window("code"), saved_window("foot")])
