@@ -20,6 +20,7 @@ class Shutdown(StateDirCase):
     def run_shutdown(self, clients):
         with (
             mock.patch.object(hypr, "query", return_value=clients),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
             mock.patch.object(proc, "read_cmdline", return_value=["/bin/sh"]),
             mock.patch.object(session, "quit_session_keeping_apps", return_value=set()),
             mock.patch.object(sys, "stdout", io.StringIO()),

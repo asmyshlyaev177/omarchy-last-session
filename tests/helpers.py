@@ -265,6 +265,7 @@ class StateDirCase(unittest.TestCase):
         with (
             mock.patch.object(hypr, "query", return_value=clients),
             mock.patch.object(hypr, "get_shown_tabs", return_value=set(shown_tabs)),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
             mock.patch.object(proc, "read_cmdline", return_value=list(cmdline)),
         ):
             return session.save_session()

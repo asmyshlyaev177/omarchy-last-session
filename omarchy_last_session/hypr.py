@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import select
@@ -46,6 +47,7 @@ class Workspace(TypedDict, total=False):
 # `hyprctl workspaces` also names the monitor each one is on.
 class ListedWorkspace(Workspace, total=False):
     monitor: str
+    tiledLayout: str
 
 
 class Monitor(TypedDict, total=False):
@@ -97,6 +99,8 @@ def query(cmd: Literal["clients"]) -> list[Client]: ...
 def query(cmd: Literal["monitors"]) -> list[Monitor]: ...
 @overload
 def query(cmd: Literal["workspaces"]) -> list[ListedWorkspace]: ...
+@overload
+def query(cmd: Literal["activewindow"]) -> Client: ...
 def query(cmd: str) -> Any:
     """One `hyprctl -j` request, decoded."""
     return json.loads(_request("-j", cmd))
@@ -139,6 +143,49 @@ def get_shown_tabs() -> set[str]:
         warn(f"could not read which tab each group shows: {reply}")
         return set()
     return set(words)
+
+
+class ScrollingSeat(NamedTuple):
+    column: int
+    row: int
+    width: float
+    last: bool
+    at: tuple[int, int]
+    size: tuple[int, int]
+    monitor: int
+    workspace: str
+
+
+# One REPL read for all windows; older compositors may lack these layout fields.
+SCROLLING_SEATS = (
+    "local rows = {} for _, w in ipairs(hl.get_windows()) do "
+    "pcall(function() local l = w.layout local c = l.column local ws = w.workspace "
+    "if w.mapped and not w.floating and c and ws and not ws.special then "
+    "local at, size, mon, last = w.at, w.size, w.monitor, ws.last_window "
+    "local selector = ws.id and ws.id > 0 and tostring(ws.id) or 'name:' .. ws.name "
+    "rows[#rows + 1] = table.concat({w.address, c.index, l.index_in_column, c.width, "
+    "last and last.address == w.address and 1 or 0, at.x, at.y, size.x, size.y, mon.id, selector}, ' ') "
+    "end end) "
+    "end return table.concat(rows, '\\n')"
+)
+
+
+def get_scrolling_seats() -> dict[str, ScrollingSeat]:
+    seats: dict[str, ScrollingSeat] = {}
+    for line in _request("repl", SCROLLING_SEATS).splitlines():
+        parts = line.split(maxsplit=10)
+        if len(parts) != 11 or not ADDRESS.fullmatch(parts[0]) or parts[4] not in ("0", "1"):
+            continue
+        try:
+            column, row, width = int(parts[1]), int(parts[2]), float(parts[3])
+            x, y, w, h, monitor = (int(value) for value in parts[5:10])
+        except ValueError:
+            continue
+        if column >= 0 and row >= 0 and math.isfinite(width) and width > 0 and w > 0 and h > 0:
+            seats[parts[0]] = ScrollingSeat(
+                column, row, width, parts[4] == "1", (x, y), (w, h), monitor, parts[10]
+            )
+    return seats
 
 
 def _request(verb: str, payload: str) -> str:

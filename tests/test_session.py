@@ -196,6 +196,7 @@ class MonitorCapture(StateDirCase):
 
         with (
             mock.patch.object(hypr, "query", side_effect=fake_query),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
             mock.patch.object(proc, "read_cmdline", return_value=["/bin/sh"]),
         ):
             session.save_session()
