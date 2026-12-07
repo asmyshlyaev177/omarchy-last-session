@@ -277,19 +277,20 @@ class ScrollingTests(unittest.TestCase):
             client("c", address="0xc", at=[840, 0]),
         ]
         active = "0xa"
-        inhibited = False
 
         def dispatch(command):
-            nonlocal active, inhibited
+            nonlocal active
             if "move 170" in command:
                 live[1]["at"][0] = 200
                 active = "0xa"
             elif "focus" in command:
                 active = "0xb"
-                if not inhibited:
-                    live[1]["at"][0] = 30
-            elif "inhibit_scroll" in command:
-                inhibited = "true" in command
+                live[1]["at"][0] = 30
+            return True
+
+        def eval_lua(_code):
+            nonlocal active
+            active = "0xb"
             return True
 
         with (
@@ -297,11 +298,17 @@ class ScrollingTests(unittest.TestCase):
                 hypr, "query", side_effect=lambda cmd: live if cmd == "clients" else {"address": active}
             ),
             mock.patch.object(hypr, "dispatch", side_effect=dispatch) as send,
+            mock.patch.object(hypr, "eval_lua", side_effect=eval_lua) as evaluate,
         ):
             self.assertTrue(scrolling._viewport([(a, "0xa"), (b, "0xb"), (c, "0xc")], 0))
         self.assertEqual((active, live[1]["at"][0]), ("0xb", 200))
-        self.assertFalse(inhibited)
-        self.assertEqual(send.call_args.args[0], "hl.dsp.layout('inhibit_scroll false')")
+        self.assertEqual(send.call_args.args[0], "hl.dsp.layout('move 170')")
+        evaluate.assert_called_once()
+        request = evaluate.call_args.args[0]
+        self.assertIn("hl.get_window('address:0xb')", request)
+        self.assertLess(request.index("active.id == target.id"), request.index("hl.dispatch(inhibit)"))
+        self.assertLess(request.index("hl.dispatch(inhibit)"), request.index("pcall(hl.dispatch, focus)"))
+        self.assertLess(request.index("pcall(hl.dispatch, focus)"), request.index("hl.dispatch(release)"))
 
     def test_viewport_is_not_guessed_without_a_saved_focused_tile(self):
         a = seat(saved_window("a"), 0, 0)

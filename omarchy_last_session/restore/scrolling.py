@@ -309,17 +309,34 @@ def _viewport(wanted: list[Pairing], current_x: int) -> bool:
         return True
     # Moving the tape focuses the center column's first row. Focus the
     # saved tile again without letting that focus move the tape back.
-    if not hypr.dispatch("hl.dsp.layout('inhibit_scroll true')"):
-        return False
-    try:
-        focused = _focus(anchor)
-    finally:
-        released = hypr.dispatch("hl.dsp.layout('inhibit_scroll false')")
     return (
-        focused
-        and released
+        _focus_without_scrolling(anchor)
         and _at_target_x(anchor, target_x)
         and hypr.query("activewindow").get("address") == anchor
+    )
+
+
+def _focus_without_scrolling(address: str) -> bool:
+    # Layout messages target the active workspace. Do not let a workspace
+    # switch between IPC requests leave scrolling inhibited on the old one.
+    selector = hypr.quote_window(address)
+    return hypr.eval_lua(
+        f"""
+local window = hl.get_window({selector})
+local target = window and window.workspace
+local active = hl.get_active_workspace()
+assert(target and active and not hl.get_active_special_workspace()
+    and active.id == target.id and active.name == target.name, 'Scrolling workspace is no longer active')
+local focus = hl.dsp.focus({{ window = {selector} }})
+local inhibit = hl.dsp.layout('inhibit_scroll true')
+local release = hl.dsp.layout('inhibit_scroll false')
+local inhibited = hl.dispatch(inhibit)
+assert(inhibited and inhibited.ok, 'Could not inhibit scrolling')
+local called, focused = pcall(hl.dispatch, focus)
+local released = hl.dispatch(release)
+assert(released and released.ok, 'Could not release scrolling inhibition')
+assert(called and focused and focused.ok, 'Could not refocus saved Scrolling tile')
+"""
     )
 
 
