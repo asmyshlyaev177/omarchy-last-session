@@ -129,7 +129,15 @@ def snapshot_windows() -> list[SavedWindow]:
             launched.add(pid)
         entry = build_window_entry(client, cmd, spawn, seats.get(client.get("address", "")), layout)
         scrolling_seat = scrolling.get(client.get("address", ""))
-        if scrolling_seat is not None and not client.get("floating"):
+        if (
+            scrolling_seat is not None
+            and not client.get("floating")
+            and scrolling_seat.monitor == client.get("monitor")
+            and scrolling_seat.workspace == hypr.format_workspace_selector(client["workspace"])
+        ):
+            # The seat and geometry came from the same compositor request.
+            entry["at"] = list(scrolling_seat.at)
+            entry["size"] = list(scrolling_seat.size)
             entry["scrolling_column"] = scrolling_seat.column
             entry["scrolling_row"] = scrolling_seat.row
             entry["scrolling_width"] = scrolling_seat.width

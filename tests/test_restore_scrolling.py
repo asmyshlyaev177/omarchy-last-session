@@ -11,20 +11,36 @@ def seat(win, column, row, width=0.5, last=False):
     return win
 
 
+def native_seat(column, row=0, width=0.5, last=False, at=(0, 0), size=(800, 600), monitor=0, workspace="2"):
+    return hypr.ScrollingSeat(column, row, width, last, at, size, monitor, workspace)
+
+
 class ScrollingTests(unittest.TestCase):
     def test_repl_rows_are_parsed_and_bad_rows_ignored(self):
-        reply = "0xa 1 2 0.75 1\n0xb 0 0 nan 0\n0xc -1 0 0.5 0\nolder release"
+        reply = (
+            "0xa 1 2 0.75 1 -300 20 800 600 1 name:Work space\n"
+            "0xb 0 0 nan 0 0 0 800 600 0 2\n"
+            "0xc -1 0 0.5 0 0 0 800 600 0 2\n"
+            "0xd 0 0 0.5 0 0 0 800 0 0 2\nolder release"
+        )
         with mock.patch.object(hypr, "_request", return_value=reply):
-            self.assertEqual(hypr.get_scrolling_seats(), {"0xa": hypr.ScrollingSeat(1, 2, 0.75, True)})
+            self.assertEqual(
+                hypr.get_scrolling_seats(),
+                {"0xa": native_seat(1, 2, 0.75, True, at=(-300, 20), monitor=1, workspace="name:Work space")},
+            )
 
-    def test_snapshot_records_native_seats_once(self):
+    def test_snapshot_takes_geometry_with_the_seat_but_does_not_mix_workspaces(self):
         tiled = client("a", address="0xa")
         floating = client("b", address="0xb", floating=True)
+        moved = client("c", address="0xc")
+        clients = {"0xa": tiled, "0xb": floating, "0xc": moved}
+        native = {
+            "0xa": native_seat(1, 2, 0.7, True, at=(135, 455), size=(900, 430)),
+            "0xc": native_seat(0, at=(960, 24), workspace="3"),
+        }
         with (
-            mock.patch.object(hypr, "get_managed_clients", return_value={"0xa": tiled, "0xb": floating}),
-            mock.patch.object(
-                hypr, "get_scrolling_seats", return_value={"0xa": hypr.ScrollingSeat(1, 2, 0.7, True)}
-            ) as read,
+            mock.patch.object(hypr, "get_managed_clients", return_value=clients),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value=native) as read,
             mock.patch.object(hypr, "get_monitor_layout", return_value={}),
             mock.patch.object(session, "write_kitty_sessions", return_value={}),
             mock.patch.object(session.relaunch, "build_relaunch_command", return_value="/bin/app"),
@@ -38,40 +54,61 @@ class ScrollingTests(unittest.TestCase):
             ],
             [1, 2, 0.7, True],
         )
+        self.assertEqual((result[0]["at"], result[0]["size"]), ([135, 455], [900, 430]))
         self.assertNotIn("scrolling_column", result[1])
+        self.assertNotIn("scrolling_column", result[2])
+        self.assertEqual((result[2]["at"], result[2]["size"]), (moved["at"], moved["size"]))
 
-    def test_incomplete_or_non_scrolling_workspace_is_untouched(self):
+    def test_reconstruction_only_runs_when_the_complete_live_layout_is_rightward(self):
         a = seat(saved_window("a"), 0, 0, last=True)
         b = seat(saved_window("b"), 1, 0)
-        live = [client("a", address="0xa"), client("b", address="0xb")]
-        monitors = [{"name": "m", "focused": True, "activeWorkspace": {"id": 1}}]
-        for layout, pairs in [("scrolling", [(a, "0xa")]), ("dwindle", [(a, "0xa"), (b, "0xb")])]:
-
-            def query(cmd, layout=layout):
-                return {
-                    "workspaces": [{"id": 2, "tiledLayout": layout}],
+        pairs = [(a, "0xa"), (b, "0xb")]
+        for case in (
+            "right",
+            "unmarked",
+            "left",
+            "down",
+            "up",
+            "unknown",
+            "dwindle",
+            "missing",
+            "extra",
+            "fullscreen",
+        ):
+            with self.subTest(case=case):
+                a["scrolling_last"] = case != "unmarked"
+                second_at = {"left": (-810, 0), "down": (0, 610), "up": (0, -610)}.get(case, (810, 0))
+                live = [client("a", address="0xa"), client("b", address="0xb", at=list(second_at))]
+                seats = {"0xa": native_seat(0), "0xb": native_seat(1, at=second_at)}
+                if case == "extra":
+                    live.append(client("extra", address="0xff"))
+                    seats["0xff"] = native_seat(2, at=(1620, 0))
+                elif case == "fullscreen":
+                    live.append(client("overlay", address="0xff", floating=True, fullscreen=2))
+                elif case == "unknown":
+                    seats["0xb"] = native_seat(0, row=1, at=(0, 300))
+                replies = {
+                    "workspaces": [
+                        {
+                            "id": 2,
+                            "tiledLayout": "dwindle" if case == "dwindle" else "scrolling",
+                            "monitor": "m",
+                        }
+                    ],
                     "clients": live,
-                    "monitors": monitors,
-                }[cmd]
-
-            with (
-                mock.patch.object(hypr, "query", side_effect=query),
-                mock.patch.object(hypr, "get_scrolling_direction", return_value="right"),
-                mock.patch.object(hypr, "dispatch") as dispatch,
-            ):
-                scrolling.restore([a, b], pairs)
-                dispatch.assert_not_called()
-
-    def test_unknown_or_non_rightward_direction_is_untouched(self):
-        a = seat(saved_window("a"), 0, 0, last=True)
-        for direction in ("left", "down", ""):
-            with (
-                mock.patch.object(hypr, "query", return_value=[{"id": 2, "tiledLayout": "scrolling"}]),
-                mock.patch.object(hypr, "get_scrolling_direction", return_value=direction),
-                mock.patch.object(hypr, "dispatch") as dispatch,
-            ):
-                scrolling.restore([a], [(a, "0xa")])
-                dispatch.assert_not_called()
+                    "monitors": [{"name": "m", "focused": True, "activeWorkspace": {"id": 2}}],
+                }
+                with (
+                    mock.patch.object(hypr, "query", side_effect=replies.__getitem__),
+                    mock.patch.object(hypr, "get_scrolling_seats", return_value=seats),
+                    mock.patch.object(hypr, "dispatch"),
+                    mock.patch.object(scrolling, "_rebuild", return_value=True) as rebuild,
+                ):
+                    scrolling.restore([a, b], pairs[:1] if case == "missing" else pairs)
+                if case in ("right", "unmarked"):
+                    rebuild.assert_called_once_with(pairs, 0)
+                else:
+                    rebuild.assert_not_called()
 
     def test_old_snapshot_does_not_query_compositor(self):
         with mock.patch.object(hypr, "query") as query:
@@ -169,7 +206,7 @@ class ScrollingTests(unittest.TestCase):
 
         def read():
             return {
-                addr: hypr.ScrollingSeat(i, j, widths.get(column[0], 0.5), False)
+                addr: native_seat(i, j, widths.get(column[0], 0.5))
                 for i, column in enumerate(columns)
                 for j, addr in enumerate(column)
             }
@@ -230,26 +267,48 @@ class ScrollingTests(unittest.TestCase):
         self.assertEqual(dispatch.call_args.args[0], "hl.dsp.layout('move 393')")
         self.assertEqual(focus.call_args.args, ("0xc",))
 
-    def test_extra_live_tile_and_fullscreen_float_make_workspace_ineligible(self):
-        a = seat(saved_window("a"), 0, 0, last=True)
-        for extra in [
-            client("excluded", address="0xff"),
-            client("overlay", address="0xff", floating=True, fullscreen=2),
-        ]:
-            replies = {
-                "workspaces": [{"id": 2, "tiledLayout": "scrolling"}],
-                "clients": [client("a", address="0xa"), extra],
-                "monitors": [],
-            }
-            with (
-                mock.patch.object(
-                    hypr, "query", side_effect=lambda command, replies=replies: replies[command]
-                ),
-                mock.patch.object(hypr, "get_scrolling_direction", return_value="right"),
-                mock.patch.object(hypr, "dispatch") as dispatch,
-            ):
-                scrolling.restore([a], [(a, "0xa")])
-                dispatch.assert_not_called()
+    def test_viewport_move_puts_the_saved_lower_row_back_in_focus_without_rescrolling(self):
+        a = seat(saved_window("a"), 0, 0)
+        b = seat(saved_window("b", at=(200, 300)), 0, 1, last=True)
+        c = seat(saved_window("c"), 1, 0)
+        live = [
+            client("a", address="0xa", at=[30, 0]),
+            client("b", address="0xb", at=[30, 300]),
+            client("c", address="0xc", at=[840, 0]),
+        ]
+        active = "0xa"
+        inhibited = False
+
+        def dispatch(command):
+            nonlocal active, inhibited
+            if "move 170" in command:
+                live[1]["at"][0] = 200
+                active = "0xa"
+            elif "focus" in command:
+                active = "0xb"
+                if not inhibited:
+                    live[1]["at"][0] = 30
+            elif "inhibit_scroll" in command:
+                inhibited = "true" in command
+            return True
+
+        with (
+            mock.patch.object(
+                hypr, "query", side_effect=lambda cmd: live if cmd == "clients" else {"address": active}
+            ),
+            mock.patch.object(hypr, "dispatch", side_effect=dispatch) as send,
+        ):
+            self.assertTrue(scrolling._viewport([(a, "0xa"), (b, "0xb"), (c, "0xc")], 0))
+        self.assertEqual((active, live[1]["at"][0]), ("0xb", 200))
+        self.assertFalse(inhibited)
+        self.assertEqual(send.call_args.args[0], "hl.dsp.layout('inhibit_scroll false')")
+
+    def test_viewport_is_not_guessed_without_a_saved_focused_tile(self):
+        a = seat(saved_window("a"), 0, 0)
+        b = seat(saved_window("b"), 1, 0)
+        with mock.patch.object(hypr, "dispatch") as dispatch:
+            self.assertTrue(scrolling._viewport([(a, "0xa"), (b, "0xb")], 0))
+        dispatch.assert_not_called()
 
 
 if __name__ == "__main__":

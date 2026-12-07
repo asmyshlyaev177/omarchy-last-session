@@ -37,7 +37,21 @@ def _valid_metadata(windows: list[SavedWindow]) -> bool:
     return (
         sorted(columns) == list(range(len(columns)))
         and all(sorted(rows) == list(range(len(rows))) for rows in columns.values())
-        and sum(bool(win.get("scrolling_last")) for win in windows) == 1
+        and sum(bool(win.get("scrolling_last")) for win in windows) <= 1
+    )
+
+
+def _rightward(seats: list[hypr.ScrollingSeat]) -> bool:
+    # Hyprland does not expose workspace direction overrides through hyprctl.
+    # Read the effective direction from native column indices and geometry.
+    # A single live column gives no evidence of the direction.
+    first_rows = sorted((seat for seat in seats if seat.row == 0), key=lambda seat: seat.column)
+    return len(first_rows) >= 2 and all(
+        a.column < b.column
+        and a.at[0] + a.size[0] <= b.at[0]
+        and a.at[1] < b.at[1] + b.size[1]
+        and b.at[1] < a.at[1] + a.size[1]
+        for a, b in zip(first_rows, first_rows[1:])
     )
 
 
@@ -52,9 +66,8 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
     eligible &= {s for s in candidates if not s.startswith("special")}
     if not eligible:
         return
-    if hypr.get_scrolling_direction() != "right":
-        return
     clients = hypr.query("clients")
+    seats = hypr.get_scrolling_seats()
     monitors = hypr.query("monitors")
     focused = next((m.get("name") for m in monitors if m.get("focused")), None)
     shown = [hypr.format_workspace_selector(m.get("activeWorkspace", {})) for m in monitors]
@@ -78,6 +91,9 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
                 or {a for _, a in pairs} != {c["address"] for c in live}
                 or not _valid_metadata(tiled)
             ):
+                continue
+            live_seats = [seats[a] for _, a in pairs if a in seats and seats[a].workspace == selector]
+            if len(live_seats) != len(pairs) or not _rightward(live_seats):
                 continue
             workspace = next(ws for ws in workspaces if hypr.format_workspace_selector(ws) == selector)
             monitor = next((m for m in monitors if m.get("name") == workspace.get("monitor")), None)
@@ -253,8 +269,13 @@ def _resize_columns(wanted: list[Pairing]) -> bool:
 
 
 def _viewport(wanted: list[Pairing], current_x: int) -> bool:
-    last_win, last = next((win, address) for win, address in wanted if win.get("scrolling_last"))
-    if not _focus(last):
+    focused_tile = next((pair for pair in wanted if pair[0].get("scrolling_last")), None)
+    if focused_tile is None:
+        # A floating window may have had focus. Restore the tiled geometry,
+        # but do not guess which tile should take focus or anchor the viewport.
+        return True
+    anchor_win, anchor = focused_tile
+    if not _focus(anchor):
         return False
     if len({win.get("scrolling_column") for win, _ in wanted}) < 2:
         return True
@@ -264,27 +285,47 @@ def _viewport(wanted: list[Pairing], current_x: int) -> bool:
     first_rows = [(win, clients[address]) for win, address in wanted if win.get("scrolling_row") == 0]
     if any(first_rows[i][1]["at"][0] >= first_rows[i + 1][1]["at"][0] for i in range(len(first_rows) - 1)):
         return True
-    anchor_client = clients[last]
-    origin = last_win.get("monitor_at") or [0, 0]
+    anchor_client = clients[anchor]
+    origin = anchor_win.get("monitor_at") or [0, 0]
     if (
         len(origin) < 2
-        or len(last_win.get("at", [])) < 2
-        or len(last_win.get("size", [])) < 2
+        or len(anchor_win.get("at", [])) < 2
+        or len(anchor_win.get("size", [])) < 2
         or len(anchor_client.get("size", [])) < 2
-        or abs(anchor_client["size"][0] - last_win["size"][0]) > max(4, last_win["size"][0] * 0.02)
+        or abs(anchor_client["size"][0] - anchor_win["size"][0]) > max(4, anchor_win["size"][0] * 0.02)
     ):
         return True
-    target_x = last_win["at"][0] - origin[0] + current_x
+    target_x = anchor_win["at"][0] - origin[0] + current_x
     delta = target_x - anchor_client["at"][0]
-    if delta:
-        if hypr.query("activewindow").get("address") != last:
-            return False
-        if not hypr.dispatch(f"hl.dsp.layout({hypr.quote_lua(f'move {delta}')})"):
-            return False
-        updated = next((c for c in hypr.query("clients") if c.get("address") == last), None)
-        if not updated or len(updated.get("at", [])) < 2 or abs(updated["at"][0] - target_x) > 4:
-            return False
-    return True
+    if not delta:
+        return True
+    if hypr.query("activewindow").get("address") != anchor or not hypr.dispatch(
+        f"hl.dsp.layout({hypr.quote_lua(f'move {delta}')})"
+    ):
+        return False
+    if not _at_target_x(anchor, target_x):
+        return False
+    if hypr.query("activewindow").get("address") == anchor:
+        return True
+    # Moving the tape focuses the center column's first row. Focus the
+    # saved tile again without letting that focus move the tape back.
+    if not hypr.dispatch("hl.dsp.layout('inhibit_scroll true')"):
+        return False
+    try:
+        focused = _focus(anchor)
+    finally:
+        released = hypr.dispatch("hl.dsp.layout('inhibit_scroll false')")
+    return (
+        focused
+        and released
+        and _at_target_x(anchor, target_x)
+        and hypr.query("activewindow").get("address") == anchor
+    )
+
+
+def _at_target_x(address: str, target_x: int) -> bool:
+    client = next((c for c in hypr.query("clients") if c.get("address") == address), None)
+    return client is not None and bool(client.get("at")) and abs(client["at"][0] - target_x) <= 4
 
 
 def _rebuild(pairs: list[Pairing], current_x: int) -> bool:
