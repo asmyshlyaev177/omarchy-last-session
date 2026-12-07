@@ -117,7 +117,33 @@ def _focus(address: str) -> bool:
 
 
 def _action(address: str, command: str) -> bool:
-    return _focus(address) and hypr.dispatch(f"hl.dsp.layout({hypr.quote_lua(command)})")
+    return _focus(address) and _layout(address, command)
+
+
+def _lua_on_shown_workspace(selector: str) -> str:
+    """Lua that ends the request unless the window's workspace is the one layout messages act on."""
+    # Layout messages act on the focused monitor's shown workspace, and the user can switch
+    # workspaces between two IPC requests, so the check and the change go in one request.
+    return f"""
+local window = hl.get_window({selector})
+local target = window and window.workspace
+local active = hl.get_active_workspace()
+assert(target and active and not hl.get_active_special_workspace()
+    and active.id == target.id and active.name == target.name, 'Scrolling workspace is no longer active')
+"""
+
+
+def _layout(address: str, command: str) -> bool:
+    """One layout message, sent only while the window has focus on the workspace it acts on."""
+    return hypr.eval_lua(
+        _lua_on_shown_workspace(hypr.quote_window(address))
+        + f"""
+local focused = hl.get_active_window()
+assert(focused and focused.address == window.address, 'Scrolling tile no longer has focus')
+local done = hl.dispatch(hl.dsp.layout({hypr.quote_lua(command)}))
+assert(done and done.ok, 'Scrolling layout message failed')
+"""
+    )
 
 
 def _swap(address: str, target: str) -> bool:
@@ -286,7 +312,7 @@ def _viewport(wanted: list[Pairing], current_x: int) -> bool:
     # `move` ends by fitting the column at the screen's center into view (focus_fit_method 1,
     # Hyprland's default), so it misses a view that cut that column. The saved tile then sat against
     # the far edge, and fitting its column from where `move` left it puts it back there.
-    return hypr.dispatch("hl.dsp.layout('fit_into_view')") and _at_target_x(anchor, target_x)
+    return _layout(anchor, "fit_into_view") and _at_target_x(anchor, target_x)
 
 
 def _target_x(wanted: list[Pairing], anchor_win: SavedWindow, anchor: str, current_x: int) -> int | None:
@@ -319,7 +345,7 @@ def _move_view(anchor: str, target_x: int) -> bool:
     delta = target_x - client["at"][0]
     if not delta:
         return True
-    if not hypr.dispatch(f"hl.dsp.layout({hypr.quote_lua(f'move {delta}')})"):
+    if not _layout(anchor, f"move {delta}"):
         return False
     # Moving the tape focuses the center column's first row. Focus the
     # saved tile again without letting that focus move the tape back.
@@ -329,16 +355,10 @@ def _move_view(anchor: str, target_x: int) -> bool:
 
 
 def _focus_without_scrolling(address: str) -> bool:
-    # Layout messages target the active workspace. Do not let a workspace
-    # switch between IPC requests leave scrolling inhibited on the old one.
     selector = hypr.quote_window(address)
     return hypr.eval_lua(
-        f"""
-local window = hl.get_window({selector})
-local target = window and window.workspace
-local active = hl.get_active_workspace()
-assert(target and active and not hl.get_active_special_workspace()
-    and active.id == target.id and active.name == target.name, 'Scrolling workspace is no longer active')
+        _lua_on_shown_workspace(selector)
+        + f"""
 local focus = hl.dsp.focus({{ window = {selector} }})
 local inhibit = hl.dsp.layout('inhibit_scroll true')
 local release = hl.dsp.layout('inhibit_scroll false')

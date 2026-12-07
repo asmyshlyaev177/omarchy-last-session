@@ -117,11 +117,36 @@ class ScrollingTests(unittest.TestCase):
 
     def test_focus_failure_does_not_dispatch_layout_action(self):
         with (
-            mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
+            mock.patch.object(hypr, "dispatch", return_value=True),
+            mock.patch.object(hypr, "eval_lua", return_value=True) as evaluate,
             mock.patch.object(hypr, "query", return_value={"address": "0xb"}),
         ):
             self.assertFalse(scrolling._action("0xa", "consume"))
-        self.assertEqual(dispatch.call_count, 1)
+        evaluate.assert_not_called()
+
+    def assert_sent_only_with_focus_check(self, request, message):
+        """`request` ends before `message` unless the tile still has focus on the shown workspace."""
+        at = request.index(f"hl.dsp.layout('{message}')")
+        for check in (
+            "active.id == target.id",
+            "not hl.get_active_special_workspace()",
+            "focused.address == window.address",
+        ):
+            self.assertLess(request.index(check), at, check)
+
+    def test_a_layout_message_goes_out_in_one_request_with_the_check_that_the_tile_has_focus(self):
+        """Layout messages act on the focused monitor's shown workspace. Sent in a request of their
+        own, a workspace switch landing first would resize or scroll the newly shown workspace."""
+        with (
+            mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
+            mock.patch.object(hypr, "eval_lua", return_value=True) as evaluate,
+            mock.patch.object(hypr, "query", return_value={"address": "0xa"}),
+        ):
+            self.assertTrue(scrolling._action("0xa", "colresize 0.35"))
+        self.assertNotIn("hl.dsp.layout", dispatch.call_args.args[0])
+        request = evaluate.call_args.args[0]
+        self.assertIn("hl.get_window('address:0xa')", request)
+        self.assert_sent_only_with_focus_check(request, "colresize 0.35")
 
     def test_swap_uses_window_targets(self):
         with mock.patch.object(hypr, "dispatch", return_value=True) as dispatch:
@@ -236,7 +261,10 @@ class ScrollingTests(unittest.TestCase):
         def dispatch_resize(command):
             if "resize" in command:
                 live[0]["at"][1] = 300
-            if "move 393" in command:
+            return True
+
+        def evaluate(code):
+            if "move 393" in code:
                 live[2]["at"][0] = 900
             return True
 
@@ -254,6 +282,7 @@ class ScrollingTests(unittest.TestCase):
                 side_effect=lambda command: {"address": "0xc"} if command == "activewindow" else live,
             ),
             mock.patch.object(hypr, "dispatch", side_effect=dispatch_resize) as dispatch,
+            mock.patch.object(hypr, "eval_lua", side_effect=evaluate) as evaluated,
             mock.patch.object(scrolling, "_action", side_effect=action),
             mock.patch.object(scrolling, "_swap", side_effect=swap) as swapped,
             mock.patch.object(scrolling, "_focus", return_value=True) as focus,
@@ -264,7 +293,7 @@ class ScrollingTests(unittest.TestCase):
         self.assertIn(("0xa", "colresize 0.35"), actions)
         self.assertIn(("0xc", "colresize 0.74"), actions)
         self.assertTrue(any("y = 40" in call.args[0] for call in dispatch.call_args_list))
-        self.assertEqual(dispatch.call_args.args[0], "hl.dsp.layout('move 393')")
+        self.assert_sent_only_with_focus_check(evaluated.call_args.args[0], "move 393")
         self.assertEqual(focus.call_args.args, ("0xc",))
 
     def test_viewport_move_puts_the_saved_lower_row_back_in_focus_without_rescrolling(self):
@@ -280,17 +309,18 @@ class ScrollingTests(unittest.TestCase):
 
         def dispatch(command):
             nonlocal active
-            if "move 170" in command:
-                live[1]["at"][0] = 200
-                active = "0xa"
-            elif "focus" in command:
+            if "focus" in command:
                 active = "0xb"
                 live[1]["at"][0] = 30
             return True
 
-        def eval_lua(_code):
+        def eval_lua(code):
             nonlocal active
-            active = "0xb"
+            if "move 170" in code:
+                live[1]["at"][0] = 200
+                active = "0xa"
+            elif "inhibit_scroll" in code:
+                active = "0xb"
             return True
 
         with (
@@ -302,9 +332,9 @@ class ScrollingTests(unittest.TestCase):
         ):
             self.assertTrue(scrolling._viewport([(a, "0xa"), (b, "0xb"), (c, "0xc")], 0))
         self.assertEqual((active, live[1]["at"][0]), ("0xb", 200))
-        self.assertEqual(send.call_args.args[0], "hl.dsp.layout('move 170')")
-        evaluate.assert_called_once()
-        request = evaluate.call_args.args[0]
+        self.assertNotIn("hl.dsp.layout", send.call_args.args[0])
+        move, request = (call.args[0] for call in evaluate.call_args_list)
+        self.assert_sent_only_with_focus_check(move, "move 170")
         self.assertIn("hl.get_window('address:0xb')", request)
         self.assertLess(request.index("active.id == target.id"), request.index("hl.dispatch(inhibit)"))
         self.assertLess(request.index("hl.dispatch(inhibit)"), request.index("pcall(hl.dispatch, focus)"))
@@ -319,19 +349,20 @@ class ScrollingTests(unittest.TestCase):
         live = [client("a", address="0xa", at=[-200, 0]), client("b", address="0xb", at=[900, 0])]
         active = "0xb"
 
-        def dispatch(command, fitted_x=1062):
+        def dispatch(command):
             nonlocal active
-            if "move 162" in command:
-                live[0]["at"][0], live[1]["at"][0], active = -105, 1157, "0xa"
-            elif "fit_into_view" in command:
-                live[1]["at"][0] = fitted_x
-            elif "address:0xb" in command:
+            if "address:0xb" in command:
                 active = "0xb"
             return True
 
-        def eval_lua(_code):
+        def eval_lua(code, fitted_x):
             nonlocal active
-            active = "0xb"
+            if "move 162" in code:
+                live[0]["at"][0], live[1]["at"][0], active = -105, 1157, "0xa"
+            elif "fit_into_view" in code:
+                live[1]["at"][0] = fitted_x
+            elif "inhibit_scroll" in code:
+                active = "0xb"
             return True
 
         for fitted_x, lands in ((1062, True), (1157, False)):
@@ -343,11 +374,16 @@ class ScrollingTests(unittest.TestCase):
                         "query",
                         side_effect=lambda cmd: live if cmd == "clients" else {"address": active},
                     ),
-                    mock.patch.object(hypr, "dispatch", side_effect=lambda cmd, x=fitted_x: dispatch(cmd, x)),
-                    mock.patch.object(hypr, "eval_lua", side_effect=eval_lua),
+                    mock.patch.object(hypr, "dispatch", side_effect=dispatch),
+                    mock.patch.object(
+                        hypr, "eval_lua", side_effect=lambda code, x=fitted_x: eval_lua(code, x)
+                    ) as sent,
                 ):
                     self.assertEqual(scrolling._viewport([(a, "0xa"), (b, "0xb")], 0), lands)
                 self.assertEqual(active, "0xb")
+                requests = [call.args[0] for call in sent.call_args_list]
+                self.assert_sent_only_with_focus_check(requests[0], "move 162")
+                self.assert_sent_only_with_focus_check(requests[-1], "fit_into_view")
 
     def test_viewport_is_not_guessed_without_a_saved_focused_tile(self):
         a = seat(saved_window("a"), 0, 0)
