@@ -310,6 +310,45 @@ class ScrollingTests(unittest.TestCase):
         self.assertLess(request.index("hl.dispatch(inhibit)"), request.index("pcall(hl.dispatch, focus)"))
         self.assertLess(request.index("pcall(hl.dispatch, focus)"), request.index("hl.dispatch(release)"))
 
+    def test_a_view_that_cut_the_center_column_comes_back_by_fitting_the_saved_column(self):
+        """Hyprland ends `move` by fitting the column at the screen's center into view, so a saved
+        view that cut it comes back short. The saved tile sat against the far edge, where fitting
+        its column from there puts it."""
+        a = seat(saved_window("a"), 0, 0)
+        b = seat(saved_window("b", at=(1062, 0)), 1, 0, last=True)
+        live = [client("a", address="0xa", at=[-200, 0]), client("b", address="0xb", at=[900, 0])]
+        active = "0xb"
+
+        def dispatch(command, fitted_x=1062):
+            nonlocal active
+            if "move 162" in command:
+                live[0]["at"][0], live[1]["at"][0], active = -105, 1157, "0xa"
+            elif "fit_into_view" in command:
+                live[1]["at"][0] = fitted_x
+            elif "address:0xb" in command:
+                active = "0xb"
+            return True
+
+        def eval_lua(_code):
+            nonlocal active
+            active = "0xb"
+            return True
+
+        for fitted_x, lands in ((1062, True), (1157, False)):
+            with self.subTest(fitted_x=fitted_x):
+                live[1]["at"][0] = 900
+                with (
+                    mock.patch.object(
+                        hypr,
+                        "query",
+                        side_effect=lambda cmd: live if cmd == "clients" else {"address": active},
+                    ),
+                    mock.patch.object(hypr, "dispatch", side_effect=lambda cmd, x=fitted_x: dispatch(cmd, x)),
+                    mock.patch.object(hypr, "eval_lua", side_effect=eval_lua),
+                ):
+                    self.assertEqual(scrolling._viewport([(a, "0xa"), (b, "0xb")], 0), lands)
+                self.assertEqual(active, "0xb")
+
     def test_viewport_is_not_guessed_without_a_saved_focused_tile(self):
         a = seat(saved_window("a"), 0, 0)
         b = seat(saved_window("b"), 1, 0)

@@ -1624,6 +1624,150 @@ class LiveRestore(unittest.TestCase):
         named = [(w["id"], w["name"]) for w in c.json("workspaces") if w["name"].startswith("Home")]
         self.assertEqual(named, [(1, "Home1")], c.requests())
 
+    def boot_scrolling(self):
+        """Logs in with every workspace tiled by Scrolling, as a user's config sets it."""
+        self.comp.boot(MONITORS)
+        self.comp.lua("hl.config({ general = { layout = 'scrolling' } })")
+
+    def open_columns(self, widths):
+        """Opens a foot window per name in `widths` on the focused workspace, each in a column of
+        its own, and sets each column to its share of the monitor's width. Returns the addresses."""
+        c = self.comp
+        opened = {name: address(c.open_window(f"foot --app-id={name}")) for name in widths}
+        for name, width in widths.items():
+            c.dispatch(f"hl.dsp.focus({{ window = {opened[name]} }})")
+            c.dispatch(f"hl.dsp.layout('colresize {width}')")
+        return opened
+
+    def boxes(self):
+        """Each window's workspace, position and size, by class."""
+        return {w["class"]: (w["workspace"]["name"], w["at"], w["size"]) for w in self.comp.clients()}
+
+    def last_focused(self):
+        """Each workspace's last focused window, by class: the one focus goes back to there."""
+        classes = {w["address"]: w["class"] for w in self.comp.clients()}
+        return {w["name"]: classes.get(w["lastwindow"]) for w in self.comp.json("workspaces") if w["windows"]}
+
+    def reboot_scrolling_and_restore(self, settings="", warning=""):
+        """Logs out and back in with Scrolling and restores the snapshot in `state`; `warning`, if
+        given, starts the only line restore may write to stderr."""
+        c = self.comp
+        c.shutdown()
+        self.boot_scrolling()
+        restored = c.run_script("restore", os.path.join(self.work, "state"), settings)
+        self.assertIn("is the saved", restored.stdout, restored.stderr + c.log_tail("hyprland"))
+        expected = [f"omarchy-last-session: {warning}"] if warning else []
+        lines = [line[: len(expected[0])] if expected else line for line in restored.stderr.splitlines()]
+        self.assertEqual(lines, expected, restored.stderr + c.requests())
+
+    def stack(self, top, bottom, rise):
+        """Takes `bottom`, alone in the column after `top`'s, into `top`'s column below it, then
+        raises the boundary between them by `rise` pixels."""
+        c = self.comp
+        c.dispatch(f"hl.dsp.focus({{ window = {top} }})")
+        c.dispatch("hl.dsp.layout('consume')")
+        c.dispatch(f"hl.dsp.window.resize({{ window = {bottom}, x = 0, y = -{rise}, relative = true }})")
+
+    def test_scrolling_columns_come_back_with_their_widths_stacks_views_and_focus(self):
+        """On each monitor: columns of their own widths, two rows split unevenly in one of them,
+        the lower row in focus and the view scrolled off the first column. On MON-A a focus left
+        the view with that row's column against the right edge and the center column cut; on
+        MON-B, offset and scaled, `move` left it with the column against neither edge. Only the
+        saved layout gives back every window's position and size."""
+        c = self.comp
+        self.boot_scrolling()
+        c.dispatch("hl.dsp.focus({ monitor = 'MON-A' })")
+        left = self.open_columns({"a": 0.3, "b": 0.6, "c": 0.45, "d": 0.45})
+        self.stack(left["c"], left["d"], 200)
+        c.dispatch(f"hl.dsp.focus({{ window = {left['a']} }})")
+        c.dispatch(f"hl.dsp.focus({{ window = {left['d']} }})")
+        c.dispatch("hl.dsp.focus({ monitor = 'MON-B' })")
+        right = self.open_columns({"e": 0.3, "f": 0.3, "g": 0.3, "h": 0.3, "i": 0.3})
+        self.stack(right["f"], right["g"], 150)
+        c.dispatch(f"hl.dsp.focus({{ window = {right['e']} }})")
+        c.dispatch("hl.dsp.layout('move -120')")
+        c.dispatch(f"hl.dsp.focus({{ window = {right['g']} }})")
+        before, focus = self.boxes(), self.last_focused()
+        monitors = {m["name"]: m for m in c.json("monitors")}
+        for first, top, bottom, monitor in (("a", "c", "d", "MON-A"), ("e", "f", "g", "MON-B")):
+            with self.subTest(monitor=monitor):
+                screen = monitors[monitor]
+                (_, first_at, _), (_, top_at, top_size), (_, at, size) = (
+                    before[k] for k in (first, top, bottom)
+                )
+                self.assertEqual((at[0], at[1] > top_at[1], top_size[1] > size[1]), (top_at[0], True, True))
+                self.assertLess(first_at[0], screen["x"], "the view should be scrolled off the first column")
+        # Against the right edge on MON-A, against neither on MON-B.
+        right_edge = monitors["MON-A"]["width"] - before["d"][1][0] - before["d"][2][0]
+        self.assertLess(right_edge, 30)
+        self.assertGreater(before["g"][1][0], monitors["MON-B"]["x"] + 100)
+        self.assertEqual(focus, {before["a"][0]: "d", before["e"][0]: "g"})
+        self.snapshot("save", "state")
+
+        self.reboot_scrolling_and_restore()
+        after = self.boxes()
+        # Within a pixel: on MON-B's fractional scale each column edge rounds either way.
+        moved = {
+            cls: (box, after.get(cls))
+            for cls, box in before.items()
+            if after.get(cls, ("",))[0] != box[0]
+            or any(abs(p - q) > 1 for p, q in zip(after[cls][1] + after[cls][2], box[1] + box[2]))
+        }
+        self.assertEqual(
+            (moved, sorted(after), self.last_focused()), ({}, sorted(before), focus), c.requests()
+        )
+
+    def test_scrolling_columns_come_back_when_a_floating_window_had_focus(self):
+        """With a floating window in focus no tile says where the view was, so the columns are
+        compared by their offsets from the first one."""
+        c = self.comp
+        self.boot_scrolling()
+        c.dispatch("hl.dsp.focus({ monitor = 'MON-A' })")
+        self.open_columns({"a": 0.3, "b": 0.6, "c": 0.45})
+        calc = c.open_window("foot --app-id=calc")
+        c.dispatch(f"hl.dsp.window.float({{ action = 'on', window = {address(calc)} }})")
+        c.dispatch(f"hl.dsp.window.resize({{ x = 500, y = 300, window = {address(calc)} }})")
+        c.dispatch(f"hl.dsp.window.move({{ x = 600, y = 200, window = {address(calc)} }})")
+        wait_for(lambda: c.window(calc)["at"] == [600, 200], "the floating window to settle")
+
+        def columns():
+            boxes = self.boxes()
+            first = boxes["a"][1][0]
+            return {
+                cls: (ws, [x - first, y] if cls != "calc" else [x, y], size)
+                for cls, (ws, (x, y), size) in boxes.items()
+            }
+
+        before = columns()
+        self.assertEqual(self.last_focused(), {before["a"][0]: "calc"})
+        self.snapshot("save", "state")
+
+        self.reboot_scrolling_and_restore()
+        self.assertEqual(columns(), before, c.requests())
+
+    def test_a_scrolling_workspace_missing_a_tile_keeps_the_usual_placement(self):
+        """A layout rebuilt without one of its tiles would put the others in the wrong places,
+        so the columns that come back keep the width every new column gets."""
+        c = self.comp
+        self.boot_scrolling()
+        c.dispatch("hl.dsp.focus({ monitor = 'MON-A' })")
+        self.open_columns({"a": 0.3, "b": 0.6, "gone": 0.45})
+        self.snapshot("save", "state")
+        path = os.path.join(self.work, "state", "session.json")
+        with open(path) as f:
+            snapshot = json.load(f)
+        for window in snapshot["windows"]:
+            if window["class"] == "gone":
+                window["cmd"] = "true"
+        with open(path, "w") as f:
+            json.dump(snapshot, f)
+
+        # Restore waits this long for the window that never comes; foot takes seconds in a loaded VM.
+        self.reboot_scrolling_and_restore("sweep_timeout = 10\n", warning="no window turned up for gone")
+        boxes = self.boxes()
+        self.assertEqual(sorted(boxes), ["a", "b"])
+        self.assertEqual(boxes["a"][2], boxes["b"][2], c.requests())
+
     # Snap needs snapd and systemd, neither of which runs in the container, so it has no live test.
 
     def open_flatpak(self, *args):

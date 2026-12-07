@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from omarchy_last_session import hypr, log
+from omarchy_last_session import hypr, log, warn
 from omarchy_last_session.restore.pairing import Pairing
 from omarchy_last_session.session import SavedWindow
 
@@ -86,7 +86,6 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
             if (
                 any(w.get("group") is not None or w.get("fullscreen") for w in saved)
                 or any(c.get("grouped") or c.get("fullscreen") for c in workspace_clients)
-                or len(pairs) != len(tiled)
                 or len({a for _, a in pairs}) != len(tiled)
                 or {a for _, a in pairs} != {c["address"] for c in live}
                 or not _valid_metadata(tiled)
@@ -101,7 +100,7 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
                 continue
             touched = True
             if not _rebuild(pairs, monitor.get("x", 0)):
-                log(f"could not restore scrolling layout on workspace {selector}")
+                warn(f"could not restore scrolling layout on workspace {selector}")
     finally:
         if touched:
             for selector in shown:
@@ -277,14 +276,29 @@ def _viewport(wanted: list[Pairing], current_x: int) -> bool:
     anchor_win, anchor = focused_tile
     if not _focus(anchor):
         return False
-    if len({win.get("scrolling_column") for win, _ in wanted}) < 2:
+    target_x = _target_x(wanted, anchor_win, anchor, current_x)
+    if target_x is None:
         return True
+    if not _move_view(anchor, target_x):
+        return False
+    if _at_target_x(anchor, target_x):
+        return True
+    # `move` ends by fitting the column at the screen's center into view (focus_fit_method 1,
+    # Hyprland's default), so it misses a view that cut that column. The saved tile then sat against
+    # the far edge, and fitting its column from where `move` left it puts it back there.
+    return hypr.dispatch("hl.dsp.layout('fit_into_view')") and _at_target_x(anchor, target_x)
+
+
+def _target_x(wanted: list[Pairing], anchor_win: SavedWindow, anchor: str, current_x: int) -> int | None:
+    """Where the saved tile's left edge goes, or None when there is no view to restore."""
+    if len({win.get("scrolling_column") for win, _ in wanted}) < 2:
+        return None
     clients = {client["address"]: client for client in hypr.query("clients") if client.get("mapped")}
     if not all(address in clients and len(clients[address].get("at", [])) >= 2 for _, address in wanted):
-        return False
-    first_rows = [(win, clients[address]) for win, address in wanted if win.get("scrolling_row") == 0]
-    if any(first_rows[i][1]["at"][0] >= first_rows[i + 1][1]["at"][0] for i in range(len(first_rows) - 1)):
-        return True
+        return None
+    first_rows = [clients[address] for win, address in wanted if win.get("scrolling_row") == 0]
+    if any(first_rows[i]["at"][0] >= first_rows[i + 1]["at"][0] for i in range(len(first_rows) - 1)):
+        return None
     anchor_client = clients[anchor]
     origin = anchor_win.get("monitor_at") or [0, 0]
     if (
@@ -294,25 +308,23 @@ def _viewport(wanted: list[Pairing], current_x: int) -> bool:
         or len(anchor_client.get("size", [])) < 2
         or abs(anchor_client["size"][0] - anchor_win["size"][0]) > max(4, anchor_win["size"][0] * 0.02)
     ):
-        return True
-    target_x = anchor_win["at"][0] - origin[0] + current_x
-    delta = target_x - anchor_client["at"][0]
+        return None
+    return anchor_win["at"][0] - origin[0] + current_x
+
+
+def _move_view(anchor: str, target_x: int) -> bool:
+    client = next((c for c in hypr.query("clients") if c.get("address") == anchor), None)
+    if client is None or len(client.get("at", [])) < 2:
+        return False
+    delta = target_x - client["at"][0]
     if not delta:
         return True
-    if hypr.query("activewindow").get("address") != anchor or not hypr.dispatch(
-        f"hl.dsp.layout({hypr.quote_lua(f'move {delta}')})"
-    ):
+    if not hypr.dispatch(f"hl.dsp.layout({hypr.quote_lua(f'move {delta}')})"):
         return False
-    if not _at_target_x(anchor, target_x):
-        return False
-    if hypr.query("activewindow").get("address") == anchor:
-        return True
     # Moving the tape focuses the center column's first row. Focus the
     # saved tile again without letting that focus move the tape back.
-    return (
-        _focus_without_scrolling(anchor)
-        and _at_target_x(anchor, target_x)
-        and hypr.query("activewindow").get("address") == anchor
+    return hypr.query("activewindow").get("address") == anchor or (
+        _focus_without_scrolling(anchor) and hypr.query("activewindow").get("address") == anchor
     )
 
 
