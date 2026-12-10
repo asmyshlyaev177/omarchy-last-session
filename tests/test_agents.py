@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import agents
+from omarchy_last_session import agents, relaunch
 
 
 class AgentResume(unittest.TestCase):
@@ -43,7 +43,6 @@ class AgentResume(unittest.TestCase):
                 agents.NATIVE_CODEX,
                 "--approve-for-me",
                 "resume",
-                "--last",
             ],
         )
         self.assertEqual(agents.resume_command(restored), restored)
@@ -73,8 +72,8 @@ class AgentResume(unittest.TestCase):
         self.assertEqual(agents.resume_command(command), command)
 
     def test_codex_writer_lock_is_used_only_when_the_thread_is_unambiguous(self):
-        thread = "01a25dd1-2d22-7302-8e25-0d4472b37ae5"
-        other = "01a25dd1-3006-7533-828a-838f4d673dd2"
+        thread = "12345678-1234-7123-8123-123456789abc"
+        other = "87654321-4321-7321-8321-cba987654321"
         with (
             tempfile.TemporaryDirectory() as directory,
             mock.patch.object(agents.proc, "PROC_ROOT", directory),
@@ -88,3 +87,43 @@ class AgentResume(unittest.TestCase):
             self.assertEqual(agents.codex_thread(1), thread)
             (descriptors / "5").symlink_to(f"/account/thread-writer-locks/{other}.lock")
             self.assertIsNone(agents.codex_thread(1))
+
+    def test_legacy_resume_last_opens_the_picker_instead_of_a_shared_thread(self):
+        command = self.terminal("codex", "--approve-for-me", "resume", "--last")
+        self.assertEqual(
+            shlex.split(agents.resume_command(command))[-3:], ["codex", "--approve-for-me", "resume"]
+        )
+
+    def test_two_terminal_titles_select_their_own_threads_in_the_same_account(self):
+        first = "11111111-2222-7333-8444-555555555555"
+        second = "66666666-7777-7888-8999-aaaaaaaaaaaa"
+        command = self.terminal("codex", "--approve-for-me", "resume", "--last")
+        with tempfile.TemporaryDirectory() as directory:
+            rollouts = Path(directory) / "sessions" / "2026" / "12" / "10"
+            rollouts.mkdir(parents=True)
+            for thread in (first, second):
+                (rollouts / f"rollout-2026-12-10T00-00-00-{thread}.jsonl").touch()
+            with (
+                mock.patch.object(agents.proc, "find_descendant", return_value=42),
+                mock.patch.object(agents.proc, "read_environ", return_value={"CODEX_HOME": directory}),
+                mock.patch.object(agents, "codex_thread", return_value=None),
+                mock.patch.object(relaunch.proc, "is_host_process", return_value=True),
+                mock.patch.object(relaunch, "read_relaunch_argv", return_value=shlex.split(command)),
+                mock.patch.object(relaunch, "is_replayable", return_value=True),
+            ):
+                for pid, thread in enumerate((first, second), 10):
+                    with self.subTest(pid=pid):
+                        title = f"project · {thread[:29]}..."
+                        client = {"pid": pid, "class": "org.omarchy.agent", "title": title}
+                        saved = relaunch.build_relaunch_command(client)
+                        self.assertEqual(shlex.split(saved)[-1], thread)
+                (rollouts / f"rollout-2026-12-10T00-00-00-{first[:29]}bbbbbbb.jsonl").touch()
+                title = f"project · {first[:29]}..."
+                self.assertEqual(shlex.split(agents.resume_command(command, 10, title))[-1], "resume")
+
+    def test_legacy_generic_continue_no_longer_guesses_the_latest(self):
+        command = self.terminal("omarchy-agent", "--inline", "--agent", "opencode", "--continue")
+        self.assertEqual(
+            shlex.split(agents.resume_command(command))[-4:],
+            ["omarchy-agent", "--inline", "--agent", "opencode"],
+        )

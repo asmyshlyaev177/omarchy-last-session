@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import shlex
 
-from omarchy_last_session import proc
+from omarchy_last_session import hypr, proc
 
 TITLE_SCRIPT = 'printf "\\033]2;%s\\007" "$1"; shift; exec "$@"'
 NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
-CODEX_THREAD = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.lock")
-# These are the harnesses that implement Omarchy's --continue.
+CODEX_THREAD = re.compile(rf"({hypr.CODEX_UUID})\.lock")
+# Harnesses with exact session selection in the Omarchy launcher.
 RESUMABLE = {"agy", "claude", "codex", "kilo", "opencode", "pi"}
 SESSION_FLAGS = {
     "agy": "--conversation",
@@ -22,7 +23,7 @@ SESSION_FLAGS = {
 }
 
 
-def resume_command(command: str, pid: int | None = None) -> str:
+def resume_command(command: str, pid: int | None = None, title: str = "") -> str:
     """Replace the agent part of Omarchy's terminal wrapper, keeping its cwd and app ID."""
     try:
         argv = shlex.split(command)
@@ -45,26 +46,32 @@ def resume_command(command: str, pid: int | None = None) -> str:
                 break
     if agent_start >= len(argv):
         return command
+    if argv[agent_start : agent_start + 2] == ["omarchy-agent", "--inline"]:
+        # Older snapshots converted an unknown conversation into a global
+        # --continue. Open the harness without that guess.
+        return shlex.join(
+            argv[: agent_start + 2] + [arg for arg in argv[agent_start + 2 :] if arg != "--continue"]
+        )
     agent = os.path.basename(argv[agent_start])
     if agent not in RESUMABLE or argv[agent_start] not in {agent, NATIVE_CODEX}:
         return command
     args = argv[agent_start + 1 :]
     if agent == "codex":
-        session = codex_thread(pid) or option_value(args, "resume")
+        session = codex_thread_from_title(pid, title) or codex_thread(pid) or option_value(args, "resume")
         binary = NATIVE_CODEX if os.access(NATIVE_CODEX, os.X_OK) else agent
         # The account wrapper is bypassed only when Omarchy already provided
         # an explicit home (including its explicit selection of Main).
         if not any(a.startswith("OMARCHY_AGENT_CODEX_HOME=") for a in argv[start:agent_start]):
             binary = agent
         # Keep Omarchy's approval policy and the account chosen for the window.
-        resume = [binary, "--approve-for-me", "resume", session or "--last"]
+        resume = [binary, "--approve-for-me", "resume"]
+        if session:
+            resume.append(session)
     else:
         session = option_value(args, SESSION_FLAGS[agent])
         resume = ["omarchy-agent", "--inline", "--agent", agent]
         if session:
             resume += ["--session", session]
-        else:
-            resume.append("--continue")
         for arg in argv[start:agent_start]:
             if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
                 resume.append("--account-home=" + arg.split("=", 1)[1])
@@ -78,6 +85,24 @@ def option_value(args: list[str], option: str) -> str | None:
         if flag == option and not value.startswith("-"):
             return value
     return None
+
+
+def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
+    """Read the Codex terminal title's final thread-id item, even for a shared daemon."""
+    if terminal_pid is None:
+        return None
+    prefix = hypr.get_codex_title_id(title)
+    if not prefix:
+        return None
+    pid = proc.find_descendant(terminal_pid, {"codex"})
+    if pid is None:
+        return None
+    home = proc.read_environ(pid).get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    # A terminal title is user-visible text, not sufficient proof on its own.
+    # Resolve it against the rollout filenames in this window's account only.
+    pattern = os.path.join(glob.escape(home), "sessions", "*", "*", "*", f"rollout-*-{prefix}*.jsonl")
+    ids = {path[-42:-6] for path in glob.iglob(pattern) if re.fullmatch(hypr.CODEX_UUID, path[-42:-6])}
+    return next(iter(ids)) if len(ids) == 1 else None
 
 
 def codex_thread(terminal_pid: int | None) -> str | None:

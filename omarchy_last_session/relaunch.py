@@ -45,7 +45,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
     if cls.startswith("org.omarchy.") and cmd:
-        cmd = agents.resume_command(cmd, pid)
+        cmd = agents.resume_command(cmd, pid, client.get("title", ""))
     return add_restore_flag(cmd, cls) if cmd else None
 
 

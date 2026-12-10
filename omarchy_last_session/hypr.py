@@ -229,6 +229,18 @@ def get_managed_clients() -> dict[str, Client]:
 LAYOUT_FIELDS = ("class", "workspace", "at", "size", "floating", "pinned", "fullscreen", "monitor", "grouped")
 
 
+CODEX_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+CODEX_TITLE_ID = re.compile(
+    rf"(?<![\w-])({CODEX_UUID}|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{5}}\.{{3}})$"
+)
+
+
+def get_codex_title_id(title: str) -> str | None:
+    """A full or older Codex CLI's shortened thread-id terminal title item."""
+    match = CODEX_TITLE_ID.search(title)
+    return match[1].removesuffix("...") if match else None
+
+
 class EventStream:
     """Hyprland's event socket. Reading it costs nothing until the compositor
     has something to say, which is what keeps the daemon off a timer."""
@@ -256,7 +268,17 @@ class EventStream:
         is held over, so none is missed at a chunk boundary."""
         lines = (self._partial + chunk).split(b"\n")
         self._partial = lines.pop()
-        return any(line.split(b">>", 1)[0] in PLACEMENT_EVENTS for line in lines)
+        return any(is_placement_event(line) for line in lines)
+
+
+def is_placement_event(line: bytes) -> bool:
+    event, _, payload = line.partition(b">>")
+    if event in PLACEMENT_EVENTS:
+        return True
+    if event == b"windowtitlev2":
+        _, _, title = payload.partition(b",")
+        return get_codex_title_id(title.decode("utf-8", errors="replace")) is not None
+    return False
 
 
 def get_instance_dir() -> str | None:
@@ -305,13 +327,16 @@ def wait_for_placement_change(stream: EventStream | None, timeout: float) -> boo
 
 
 def get_layout() -> Layout:
-    """Every managed window's placement, by address. Titles are left out: they
-    change without the window moving."""
+    """Every managed window's placement and any detected agent thread ID, by address."""
     return {address: get_placement(client) for address, client in get_managed_clients().items()}
 
 
 def get_placement(client: Mapping[str, object]) -> dict[str, object]:
-    return {field: client.get(field) for field in LAYOUT_FIELDS}
+    placement = {field: client.get(field) for field in LAYOUT_FIELDS}
+    title = client.get("title")
+    if client.get("class") in ("org.omarchy.agent", "org.omarchy.codex") and isinstance(title, str):
+        placement["codex_title_id"] = get_codex_title_id(title)
+    return placement
 
 
 def get_monitor_layout() -> dict[int, MonitorPlace]:

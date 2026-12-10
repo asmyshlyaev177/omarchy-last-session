@@ -200,6 +200,10 @@ class Events(unittest.TestCase):
         self.send("windowtitle>>0xa", "windowtitlev2>>0xa,BTC 80156.6", "activewindow>>foot,x")
         self.assertEqual(self.wait(), (True, False))
 
+    def test_codex_thread_id_change_wakes_the_saver(self):
+        self.send("windowtitlev2>>0xa,My project · 12345678-1234-7123-8123-12345...")
+        self.assertEqual(self.wait(), (True, True))
+
     def test_focus_and_layout_changes_do_not_wake_it(self):
         self.send("activewindowv2>>0xa", "focusedmon>>DP-9,3", "activelayout>>kbd,us")
         self.assertEqual(self.wait(), (True, False))
