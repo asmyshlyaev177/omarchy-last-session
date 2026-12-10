@@ -558,3 +558,21 @@ class HeldWorkspacesInRestore(RestoreHarness):
             with self.assertRaises(RuntimeError):
                 self.run_restore([{}])
         self.assertEqual(self.timeline[-2:], ["release", "toast down: Restoring last session…"])
+
+
+class DwindlePairs(unittest.TestCase):
+    def test_swap_saved_windows_if_they_mapped_in_reverse_order(self):
+        ws = {"id": 1, "name": "1"}
+        left = {"workspace": ws, "floating": False, "at": [12, 55], "size": [845, 1013]}
+        right = {**left, "at": [871, 55]}
+        workspaces = [{**ws, "tiledLayout": "dwindle"}]
+        live = {"0x1": right, "0x2": left}
+        with (
+            mock.patch.object(layout.hypr, "query", return_value=workspaces),
+            mock.patch.object(layout.hypr, "get_managed_clients", return_value=live),
+            mock.patch.object(layout.hypr, "dispatch") as dispatch,
+        ):
+            layout.restore_dwindle_pairs([left, right], [(left, "0x1"), (right, "0x2")])
+        dispatch.assert_called_once_with(
+            "hl.dsp.window.swap({ window = 'address:0x1', target = 'address:0x2' })"
+        )

@@ -165,3 +165,57 @@ def show_saved_workspaces(windows: list[SavedWindow]) -> int:
     if switches and focused is not None and switches[-1] != focused:
         hypr.dispatch(f"hl.dsp.focus({{ monitor = {hypr.quote_lua(focused)} }})")
     return len(switches)
+
+
+def restore_dwindle_pairs(windows: list[SavedWindow], placed: list[Pairing]) -> None:
+    """Correct two-tile Dwindle splits after mapping and monitor placement."""
+    workspaces = [
+        hypr.format_workspace_selector(ws)
+        for ws in hypr.query("workspaces")
+        if ws.get("tiledLayout") == "dwindle"
+    ]
+    if not workspaces:
+        return
+    clients = hypr.get_managed_clients()
+    for selector in workspaces:
+        if selector.startswith("special"):
+            continue
+        saved = [
+            w
+            for w in windows
+            if not w["floating"] and hypr.format_workspace_selector(w["workspace"]) == selector
+        ]
+        if len(saved) != 2 or any(w.get("group") is not None or w.get("fullscreen") for w in saved):
+            continue
+        live = {
+            address: c
+            for address, c in clients.items()
+            if not c.get("floating") and hypr.format_workspace_selector(c["workspace"]) == selector
+        }
+        pairs = [(w, address) for w, address in placed if w in saved]
+        if len(pairs) != 2 or {address for _, address in pairs} != live.keys():
+            continue
+        (first, a), (second, b) = pairs
+        if any(c.get("grouped") or c.get("fullscreen") for c in live.values()):
+            continue
+        saved_axis = split_axis(first["at"], first["size"], second["at"], second["size"])
+        live_axis = split_axis(live[a]["at"], live[a]["size"], live[b]["at"], live[b]["size"])
+        if saved_axis is None or live_axis != saved_axis:
+            continue
+        if (first["at"][saved_axis] < second["at"][saved_axis]) != (
+            live[a]["at"][saved_axis] < live[b]["at"][saved_axis]
+        ):
+            hypr.dispatch(
+                f"hl.dsp.window.swap({{ window = {hypr.quote_window(a)}, target = {hypr.quote_window(b)} }})"
+            )
+
+
+def split_axis(a: list[int], a_size: list[int], b: list[int], b_size: list[int]) -> int | None:
+    """The shared split axis, when the two rectangles lie next to one another."""
+    for axis in (0, 1):
+        other = 1 - axis
+        if max(a[axis], b[axis]) >= min(a[axis] + a_size[axis], b[axis] + b_size[axis]) and max(
+            a[other], b[other]
+        ) < min(a[other] + a_size[other], b[other] + b_size[other]):
+            return axis
+    return None

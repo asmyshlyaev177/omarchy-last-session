@@ -86,7 +86,8 @@ Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` so
 
 ## Limits
 
-- Exact tiling outside the supported Scrolling workspaces. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
+- Exact tiling outside the supported Scrolling workspaces. For a two-tile Dwindle workspace, restore corrects tile order when the live split has the saved orientation. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
+- Omarchy agent terminals support resume for Antigravity, Claude Code, Codex, Kilo, OpenCode and Pi. Restore uses the session ID when available and otherwise asks the harness to continue its most recent session. Other harnesses keep their normal launch behavior.
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.

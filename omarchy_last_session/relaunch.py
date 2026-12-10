@@ -11,7 +11,7 @@ import shutil
 import urllib.parse
 from collections.abc import Iterator
 
-from omarchy_last_session import config, hypr, proc, sandbox
+from omarchy_last_session import agents, config, hypr, proc, sandbox
 
 HOME = os.path.expanduser("~")
 APP_FLAG = "--app="
@@ -44,6 +44,8 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
+    if cls.startswith("org.omarchy.") and cmd:
+        cmd = agents.resume_command(cmd, pid)
     return add_restore_flag(cmd, cls) if cmd else None
 
 
