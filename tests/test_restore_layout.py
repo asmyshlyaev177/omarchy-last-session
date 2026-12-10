@@ -560,7 +560,7 @@ class HeldWorkspacesInRestore(RestoreHarness):
         self.assertEqual(self.timeline[-2:], ["release", "toast down: Restoring last session…"])
 
 
-class DwindlePairs(unittest.TestCase):
+class DwindleOrder(unittest.TestCase):
     def test_swap_saved_windows_if_they_mapped_in_reverse_order(self):
         ws = {"id": 1, "name": "1"}
         left = {"workspace": ws, "floating": False, "at": [12, 55], "size": [845, 1013]}
@@ -570,9 +570,32 @@ class DwindlePairs(unittest.TestCase):
         with (
             mock.patch.object(layout.hypr, "query", return_value=workspaces),
             mock.patch.object(layout.hypr, "get_managed_clients", return_value=live),
-            mock.patch.object(layout.hypr, "dispatch") as dispatch,
+            mock.patch.object(layout.hypr, "dispatch", return_value=True) as dispatch,
         ):
-            layout.restore_dwindle_pairs([left, right], [(left, "0x1"), (right, "0x2")])
+            layout.restore_dwindle([left, right], [(left, "0x1"), (right, "0x2")])
         dispatch.assert_called_once_with(
             "hl.dsp.window.swap({ window = 'address:0x1', target = 'address:0x2' })"
+        )
+
+    def test_three_different_apps_are_returned_to_their_seats(self):
+        ws = {"id": 2, "name": "2"}
+        saved = [
+            dict(saved_window("browser"), workspace=ws, at=[12, 55], size=[845, 1013]),
+            dict(saved_window("editor"), workspace=ws, at=[871, 55], size=[845, 500]),
+            dict(saved_window("chat"), workspace=ws, at=[871, 569], size=[845, 499]),
+        ]
+        with (
+            mock.patch.object(hypr, "query", return_value=[{**ws, "tiledLayout": "dwindle"}]),
+            mock.patch.object(
+                hypr, "get_managed_clients", return_value=dict(zip(("0x3", "0x1", "0x2"), saved))
+            ),
+            mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
+        ):
+            layout.restore_dwindle(saved, list(zip(saved, ("0x1", "0x2", "0x3"))))
+        self.assertEqual(
+            dispatch.call_args_list,
+            [
+                mock.call("hl.dsp.window.swap({ window = 'address:0x1', target = 'address:0x3' })"),
+                mock.call("hl.dsp.window.swap({ window = 'address:0x2', target = 'address:0x3' })"),
+            ],
         )

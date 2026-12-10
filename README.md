@@ -2,7 +2,7 @@
 
 Session restore for [Omarchy](https://omarchy.org): saves the windows you have open and brings them back after a reboot, shutdown, logout or crash. An Omarchy shell plugin for Hyprland 0.55+.
 
-Every window is restored on the workspace and monitor it was on. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Saving is automatic, so there is no save step before you power off.
+Windows with a replayable launcher are restored on their saved workspace and monitor. Apps with built-in session support can also recover their own tabs or documents. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Saving is automatic, so there is no save step before you power off.
 
 Python 3.9, standard library only. No compositor patches and no extra daemons.
 
@@ -57,7 +57,7 @@ Omarchy closes every window, one at a time, about two seconds before it powers o
 
 Paste what it prints inside the outer braces of `~/.config/omarchy/extensions/omarchy-menu.jsonc`. If the file does not exist, create it with the rows between `{` and `}`. The menu reloads the file on save.
 
-Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. If you reboot from a terminal, run the plugin’s `shutdown` before `omarchy system reboot` to take a fresh snapshot. The daemon covers other exit paths with its latest periodic or window-event snapshot. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
 
 ## What comes back
 
@@ -86,10 +86,10 @@ Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` so
 
 ## Limits
 
-- Exact tiling outside the supported Scrolling workspaces. For a two-tile Dwindle workspace, restore corrects tile order when the live split has the saved orientation. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
-- Omarchy agent terminals support resume for Antigravity, Claude Code, Codex, Kilo, OpenCode and Pi. Restore uses the session ID when available and otherwise asks the harness to continue its most recent session. Other harnesses keep their normal launch behavior.
+- Exact tiling outside the supported Scrolling workspaces. For Dwindle, restore corrects the order of two or more windows when the live split arrangement matches the snapshot. Hyprland determines split sizes and the arrangement when it differs. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
+- Omarchy agent terminals use an exact session ID when available. For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`). Restore reads the ID from that window and opens the Codex session picker if the ID is unknown. Other harnesses reopen normally if an exact ID is unavailable.
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
-- An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
+- Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.
 - Titles and floating geometry changed in the last minute before a crash. A clean shutdown loses neither.
 - Same-class windows from one process are told apart by their titles, so two showing the same thing can end up in each other's places. Every pairing is logged.

@@ -825,8 +825,26 @@ class LiveRestore(unittest.TestCase):
         c.lua("hl.config({ dwindle = { force_split = 1 } })")
         restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
-        self.assertIn("hl.dsp.window.swap", c.requests())
-        self.assertEqual(self.boxes(), before)
+        self.assertEqual(self.boxes(), before, c.requests())
+
+    def test_three_dwindle_windows_round_trip_across_a_reboot(self):
+        c = self.comp
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        for name in ("editor", "notes", "chat"):
+            opened = address(c.open_window(f"foot --app-id={name}"))
+            c.dispatch(f"hl.dsp.focus({{ window = {opened} }})")
+        before = self.boxes()
+        saved = self.snapshot("shutdown", "state")
+        self.assertEqual(len(saved["windows"]), 3)
+
+        c.shutdown()
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assertEqual(self.boxes(), before, c.requests())
 
     def test_session_round_trips_across_a_reboot(self):
         self.comp.boot(MONITORS)

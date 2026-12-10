@@ -20,8 +20,9 @@ def get_live_offset(client: hypr.Client, origins: hypr.Origins) -> tuple[int, in
 
 def get_workspace_origin(workspace: hypr.Workspace, origins: hypr.Origins) -> tuple[int, int]:
     """Top-left corner of the monitor a workspace is on right now."""
+    selector = hypr.format_workspace_selector(workspace)
     for live in hypr.query("workspaces"):
-        if live.get("id") == workspace.get("id"):
+        if hypr.format_workspace_selector(live) == selector:
             return origins.get(live.get("monitor", ""), (0, 0))
     return (0, 0)
 

@@ -56,6 +56,20 @@ class PlaceWindow(unittest.TestCase):
         )
         self.assertTrue(any("x = 2250, y = 485" in e for e in emitted), emitted)
 
+    def test_floating_window_uses_live_monitor_origin_after_named_workspace_is_renumbered(self):
+        saved = saved_window("x", floating=True, at=(330, 485), monitor_name="eDP-1")
+        saved["workspace"] = {"id": -1337, "name": "project"}
+        live = [{"id": -1338, "name": "project", "monitor": "DP-9"}]
+        with (
+            mock.patch.object(hypr, "query", return_value=live),
+            mock.patch.object(hypr, "dispatch") as dispatched,
+        ):
+            placement.place_window(saved, "0xaa", {"eDP-1": (0, 0), "DP-9": (1920, 0)})
+        self.assertIn(
+            mock.call("hl.dsp.window.move({ x = 2250, y = 485, window = 'address:0xaa' })"),
+            dispatched.call_args_list,
+        )
+
     def test_pinned_window_is_repinned(self):
         self.assertTrue(any("window.pin" in e for e in self.emit(saved_window("x", pinned=True))))
 
