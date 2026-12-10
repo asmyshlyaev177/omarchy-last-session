@@ -35,6 +35,7 @@ class AgentResume(unittest.TestCase):
         )
         with mock.patch.object(agents.os, "access", return_value=True):
             restored = agents.resume_command(command)
+            self.assertEqual(agents.resume_command(restored), restored)
         original = shlex.split(command)
         self.assertEqual(
             shlex.split(restored),
@@ -45,7 +46,11 @@ class AgentResume(unittest.TestCase):
                 "resume",
             ],
         )
-        self.assertEqual(agents.resume_command(restored), restored)
+        with mock.patch.object(agents.os, "access", return_value=False):
+            self.assertEqual(
+                shlex.split(agents.resume_command(restored)),
+                original[:-2] + ["codex", "--approve-for-me", "resume"],
+            )
 
     def test_exact_codex_session_is_preferred(self):
         command = self.terminal("codex", "--approve-for-me", "resume", "--last")
