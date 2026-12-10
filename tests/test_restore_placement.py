@@ -3,7 +3,7 @@ from unittest import mock
 
 from omarchy_last_session import hypr
 from omarchy_last_session.restore import placement
-from tests.helpers import saved_window
+from tests.helpers import live_window, saved_window
 
 
 class PlaceWindow(unittest.TestCase):
@@ -115,6 +115,18 @@ class OutOfPlace(unittest.TestCase):
         saved = saved_window("x", floating=True, at=(2250, 485), monitor_name="DP-9")
         landed = {"workspace": {"id": 2}, "floating": True, "at": [330, 485], "monitor": 0}
         self.assertFalse(placement.is_out_of_place(saved, landed, self.ORIGINS))
+
+    def test_floating_size_drift_is_detected_at_the_saved_offset(self):
+        saved = saved_window("x", floating=True, at=(330, 485), size=(300, 400))
+        landed = dict(live_window("x", at=(330, 485), size=(500, 400)), floating=True, monitor=0)
+        self.assertTrue(placement.is_out_of_place(saved, landed, self.ORIGINS))
+
+    def test_named_workspace_is_matched_by_name_when_its_id_changes(self):
+        saved = dict(saved_window("x"), workspace={"id": -1337, "name": "project"})
+        for name, misplaced in (("project", False), ("other", True)):
+            with self.subTest(name=name):
+                landed = dict(live_window("x"), workspace={"id": -1338, "name": name})
+                self.assertEqual(placement.is_out_of_place(saved, landed, self.ORIGINS), misplaced)
 
     def test_a_window_saved_tiled_that_floats_now_is_out_of_place(self):
         landed = {"workspace": {"id": 2}, "floating": True, "at": [0, 0], "monitor": 0}
