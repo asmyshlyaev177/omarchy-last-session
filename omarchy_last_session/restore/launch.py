@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from omarchy_last_session import chromium, config, hypr, log, session, warn
+from omarchy_last_session import agents, chromium, config, hypr, log, relaunch, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
@@ -47,13 +47,19 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
         if not win["spawn"]:
             continue
         program = pairing.get_program_name(win["cmd"])
-        if program in starting:
-            starting.remove(program)
-            wait_for_program(program)
+        studio = relaunch.game_vibes_launcher(win["class"])
+        # Studio opens Chrome through its launcher, so it must also wait
+        # for browser session restore rather than starting the browser first.
+        for browser in sorted(starting if studio else starting & {program}):
+            starting.remove(browser)
+            wait_for_program(browser)
         if win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
             chromium.prepare_restore(win["class"], win["cmd"])
             starting.add(program)
-        exec_saved_command(win["cmd"], build_exec_rules(win, origins))
+        command = shlex.quote(studio) if studio else win["cmd"]
+        if win["class"].startswith("org.omarchy."):
+            command = agents.resume_command(command)
+        exec_saved_command(command, build_exec_rules(win, origins))
         log(f"launched {win['class']} onto workspace {hypr.format_workspace_selector(win['workspace'])}")
         time.sleep(config.SPAWN_STAGGER)
 

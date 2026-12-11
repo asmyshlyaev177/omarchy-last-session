@@ -3,7 +3,7 @@ workspace names put back, workspaces moved onto their monitors and shown there."
 
 from __future__ import annotations
 
-from omarchy_last_session import hypr
+from omarchy_last_session import hypr, warn
 from omarchy_last_session.restore import placement
 from omarchy_last_session.restore.pairing import Pairing
 from omarchy_last_session.session import SavedWindow
@@ -165,3 +165,91 @@ def show_saved_workspaces(windows: list[SavedWindow]) -> int:
     if switches and focused is not None and switches[-1] != focused:
         hypr.dispatch(f"hl.dsp.focus({{ monitor = {hypr.quote_lua(focused)} }})")
     return len(switches)
+
+
+def restore_dwindle(windows: list[SavedWindow], placed: list[Pairing]) -> None:
+    """Assign matched windows to their saved seats when the Dwindle layout matches."""
+    workspaces = [
+        hypr.format_workspace_selector(ws)
+        for ws in hypr.query("workspaces")
+        if ws.get("tiledLayout") == "dwindle"
+    ]
+    if not workspaces:
+        return
+    clients = hypr.get_managed_clients()
+    for selector in workspaces:
+        if selector.startswith("special"):
+            continue
+        saved = [
+            w
+            for w in windows
+            if not w["floating"] and hypr.format_workspace_selector(w["workspace"]) == selector
+        ]
+        if len(saved) < 2 or any(w.get("group") is not None or w.get("fullscreen") for w in saved):
+            continue
+        live = {
+            address: c
+            for address, c in clients.items()
+            if not c.get("floating") and hypr.format_workspace_selector(c["workspace"]) == selector
+        }
+        pairs = [(w, address) for w, address in placed if w in saved]
+        if len(pairs) != len(saved) or {address for _, address in pairs} != live.keys():
+            continue
+        if any(c.get("grouped") or c.get("fullscreen") for c in live.values()):
+            continue
+        wanted, occupants = dwindle_orders(pairs, live)
+        if wanted and not swap_dwindle_seats(wanted, occupants):
+            warn(f"could not restore Dwindle order on workspace {selector}")
+
+
+def dwindle_orders(pairs: list[Pairing], live: dict[str, hypr.Client]) -> tuple[list[str], list[str]]:
+    if len(pairs) == 2:
+        (first, a), (second, b) = pairs
+        axis = split_axis(first["at"], first["size"], second["at"], second["size"])
+        if axis is None or axis != split_axis(live[a]["at"], live[a]["size"], live[b]["at"], live[b]["size"]):
+            return [], []
+        return (
+            [address for _, address in sorted(pairs, key=lambda p: p[0]["at"][axis])],
+            sorted(live, key=lambda address: live[address]["at"][axis]),
+        )
+    saved_seats = dwindle_seats({address: (win["at"], win["size"]) for win, address in pairs})
+    live_seats = dwindle_seats({address: (c["at"], c["size"]) for address, c in live.items()})
+    if len(saved_seats) != len(pairs) or saved_seats.keys() != live_seats.keys():
+        return [], []
+    return list(saved_seats.values()), [live_seats[seat] for seat in saved_seats]
+
+
+def dwindle_seats(
+    tiles: dict[str, tuple[list[int], list[int]]],
+) -> dict[tuple[int, int, int, int], str]:
+    """Describe each tile by the order of its edges. Ratios and monitor origins can differ."""
+    boxes = {a: (at[0], at[1], at[0] + size[0], at[1] + size[1]) for a, (at, size) in tiles.items()}
+    x = sorted({edge for left, _, right, _ in boxes.values() for edge in (left, right)})
+    y = sorted({edge for _, top, _, bottom in boxes.values() for edge in (top, bottom)})
+    return {
+        (x.index(left), y.index(top), x.index(right), y.index(bottom)): address
+        for address, (left, top, right, bottom) in boxes.items()
+    }
+
+
+def swap_dwindle_seats(wanted: list[str], occupants: list[str]) -> bool:
+    for seat, address in enumerate(wanted):
+        if occupants[seat] == address:
+            continue
+        other = occupants.index(address)
+        a, b = hypr.quote_window(address), hypr.quote_window(occupants[seat])
+        if not hypr.dispatch(f"hl.dsp.window.swap({{ window = {a}, target = {b} }})"):
+            return False
+        occupants[seat], occupants[other] = occupants[other], occupants[seat]
+    return True
+
+
+def split_axis(a: list[int], a_size: list[int], b: list[int], b_size: list[int]) -> int | None:
+    """The shared split axis, when the two rectangles lie next to one another."""
+    for axis in (0, 1):
+        other = 1 - axis
+        if max(a[axis], b[axis]) >= min(a[axis] + a_size[axis], b[axis] + b_size[axis]) and max(
+            a[other], b[other]
+        ) < min(a[other] + a_size[other], b[other] + b_size[other]):
+            return axis
+    return None

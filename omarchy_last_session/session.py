@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import NamedTuple, Optional, TextIO, TypedDict
 
-from omarchy_last_session import config, files, hypr, kitty, proc, relaunch, warn
+from omarchy_last_session import config, files, hypr, kitty, log, proc, relaunch, warn
 
 # "class" is a keyword, so the functional form. Every key here has been written
 # since the first release.
@@ -119,6 +119,8 @@ def snapshot_windows() -> list[SavedWindow]:
             continue
         cmd = relaunch.build_relaunch_command(client, sessions.get(pid))
         if not cmd:
+            workspace = hypr.format_workspace_selector(client["workspace"])
+            log(f"could not save {client['class']} on workspace {workspace}: no replayable launcher")
             continue
         once = does_launch_once(client, pid in sessions)
         spawn = pid not in launched or not once
