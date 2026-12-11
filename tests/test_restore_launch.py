@@ -313,6 +313,18 @@ class LaunchedInParallel(RestoreHarness):
     """Every window is launched before any of them is waited for, so a slow
     app overlaps with the others instead of holding up the queue."""
 
+    def test_legacy_game_vibes_snapshot_starts_the_server_through_its_launcher(self):
+        win = saved_window("chrome-127.0.0.1__game-vibes-Default", ws=6)
+        win["cmd"] = "chrome --app=https://127.0.0.1/game-vibes"
+        with (
+            mock.patch.object(
+                launch.relaunch, "game_vibes_launcher", return_value="/bin/omarchy-games-vibes-launch"
+            ),
+            mock.patch.object(launch, "exec_saved_command") as execute,
+        ):
+            launch.launch_saved_windows([win], {}, set())
+        execute.assert_called_once_with("/bin/omarchy-games-vibes-launch", "{ workspace = '6 silent' }")
+
     def test_group_members_carry_their_own_workspace_rule(self):
         """They used to be launched bare, one at a time, so that a focused
         group would absorb each one as it opened."""

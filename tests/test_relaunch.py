@@ -142,6 +142,11 @@ class DesktopLookup(DesktopDirCase):
 class RelaunchCommand(DesktopDirCase):
     """The end-to-end save path, with /proc and the desktop dirs faked."""
 
+    def test_game_vibes_is_saved_by_launcher_without_the_browser_url(self):
+        cls = "chrome-127.0.0.1__game-vibes-Default"
+        with mock.patch.object(relaunch.shutil, "which", return_value="/bin/omarchy-games-vibes-launch"):
+            self.assertEqual(relaunch.build_relaunch_command(client(cls)), "/bin/omarchy-games-vibes-launch")
+
     def test_steam_relaunches_its_client_not_the_game_it_was_started_for(self):
         """The window belongs to steamwebhelper, whose relative path cannot be
         replayed, so the command comes from a .desktop entry."""
