@@ -176,26 +176,24 @@ def restore_dwindle(windows: list[SavedWindow], placed: list[Pairing]) -> None:
     ]
     if not workspaces:
         return
-    clients = hypr.get_managed_clients()
+    clients = hypr.query("clients")
     for selector in workspaces:
         if selector.startswith("special"):
             continue
-        saved = [
-            w
-            for w in windows
-            if not w["floating"] and hypr.format_workspace_selector(w["workspace"]) == selector
+        saved = [w for w in windows if hypr.format_workspace_selector(w["workspace"]) == selector]
+        tiles = [w for w in saved if not w["floating"]]
+        if len(tiles) < 2 or any(w.get("group") is not None or w.get("fullscreen") for w in saved):
+            continue
+        mapped = [
+            c
+            for c in clients
+            if c.get("mapped") and hypr.format_workspace_selector(c["workspace"]) == selector
         ]
-        if len(saved) < 2 or any(w.get("group") is not None or w.get("fullscreen") for w in saved):
+        if any(c.get("grouped") or c.get("fullscreen") for c in mapped):
             continue
-        live = {
-            address: c
-            for address, c in clients.items()
-            if not c.get("floating") and hypr.format_workspace_selector(c["workspace"]) == selector
-        }
-        pairs = [(w, address) for w, address in placed if w in saved]
-        if len(pairs) != len(saved) or {address for _, address in pairs} != live.keys():
-            continue
-        if any(c.get("grouped") or c.get("fullscreen") for c in live.values()):
+        live = {c["address"]: c for c in mapped if not c.get("floating")}
+        pairs = [(w, address) for w, address in placed if w in tiles]
+        if len(pairs) != len(tiles) or {address for _, address in pairs} != live.keys():
             continue
         wanted, occupants = dwindle_orders(pairs, live)
         if wanted and not swap_dwindle_seats(wanted, occupants):

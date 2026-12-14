@@ -57,7 +57,7 @@ Omarchy closes every window, one at a time, about two seconds before it powers o
 
 Paste what it prints inside the outer braces of `~/.config/omarchy/extensions/omarchy-menu.jsonc`. If the file does not exist, create it with the rows between `{` and `}`. The menu reloads the file on save.
 
-Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. If you reboot from a terminal, run the plugin’s `shutdown` before `omarchy system reboot` to take a fresh snapshot. The daemon covers other exit paths with its latest periodic or window-event snapshot. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
 
 ## What comes back
 
@@ -86,7 +86,8 @@ Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` so
 
 ## Limits
 
-- Exact tiling outside the supported Scrolling workspaces. For Dwindle, restore corrects the order of two or more windows when the live split arrangement matches the snapshot. Hyprland determines split sizes and the arrangement when it differs. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
+- Dwindle restores tile order on ordinary workspaces with two or more tiles when the saved and live split arrangements match. Grouped or fullscreen windows and missing or extra tiles trigger normal placement. Hyprland determines split sizes.
+- Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
 - Omarchy agent terminals use an exact session ID when available. For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`). Restore reads the ID from that window and opens the Codex session picker if the ID is unknown. Other harnesses reopen normally if an exact ID is unavailable.
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.

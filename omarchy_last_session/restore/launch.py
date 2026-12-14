@@ -47,7 +47,11 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
         if not win["spawn"]:
             continue
         program = pairing.get_program_name(win["cmd"])
-        studio = relaunch.game_vibes_launcher(win["class"])
+        studio = (
+            relaunch.game_vibes_launcher(win["class"])
+            if program in {"chrome", "google-chrome", "google-chrome-stable", "omarchy-games-vibes-launch"}
+            else None
+        )
         # Studio opens Chrome through its launcher, so it must also wait
         # for browser session restore rather than starting the browser first.
         for browser in sorted(starting if studio else starting & {program}):

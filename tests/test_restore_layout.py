@@ -567,9 +567,9 @@ class DwindleOrder(unittest.TestCase):
         right = {**left, "at": [871, 55]}
         workspaces = [{**ws, "tiledLayout": "dwindle"}]
         live = {"0x1": right, "0x2": left}
+        clients = [dict(window, address=address, mapped=True) for address, window in live.items()]
         with (
-            mock.patch.object(layout.hypr, "query", return_value=workspaces),
-            mock.patch.object(layout.hypr, "get_managed_clients", return_value=live),
+            mock.patch.object(hypr, "query", side_effect=[workspaces, clients]),
             mock.patch.object(layout.hypr, "dispatch", return_value=True) as dispatch,
         ):
             layout.restore_dwindle([left, right], [(left, "0x1"), (right, "0x2")])
@@ -584,11 +584,12 @@ class DwindleOrder(unittest.TestCase):
             dict(saved_window("editor"), workspace=ws, at=[871, 55], size=[845, 500]),
             dict(saved_window("chat"), workspace=ws, at=[871, 569], size=[845, 499]),
         ]
+        clients = [
+            dict(window, address=address, mapped=True)
+            for address, window in zip(("0x3", "0x1", "0x2"), saved)
+        ]
         with (
-            mock.patch.object(hypr, "query", return_value=[{**ws, "tiledLayout": "dwindle"}]),
-            mock.patch.object(
-                hypr, "get_managed_clients", return_value=dict(zip(("0x3", "0x1", "0x2"), saved))
-            ),
+            mock.patch.object(hypr, "query", side_effect=[[{**ws, "tiledLayout": "dwindle"}], clients]),
             mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
         ):
             layout.restore_dwindle(saved, list(zip(saved, ("0x1", "0x2", "0x3"))))
@@ -599,3 +600,20 @@ class DwindleOrder(unittest.TestCase):
                 mock.call("hl.dsp.window.swap({ window = 'address:0x2', target = 'address:0x3' })"),
             ],
         )
+
+    def test_excluded_mapped_tile_prevents_reordering(self):
+        ws = {"id": 1, "name": "1"}
+        left = dict(saved_window("left"), workspace=ws, at=[0, 0], size=[500, 500])
+        right = dict(saved_window("right"), workspace=ws, at=[500, 0], size=[500, 500])
+        clients = [
+            dict(right, address="0xa", mapped=True, at=[500, 0], size=[500, 250]),
+            dict(left, address="0xb", mapped=True),
+            dict(right, address="0xc", mapped=True, at=[500, 250], size=[500, 250], **{"class": "excluded"}),
+        ]
+        with (
+            mock.patch.object(hypr.config, "EXCLUDE_CLASSES", {"excluded"}),
+            mock.patch.object(hypr, "query", side_effect=[[{**ws, "tiledLayout": "dwindle"}], clients]),
+            mock.patch.object(hypr, "dispatch") as dispatch,
+        ):
+            layout.restore_dwindle([left, right], [(left, "0xa"), (right, "0xb")])
+        dispatch.assert_not_called()
