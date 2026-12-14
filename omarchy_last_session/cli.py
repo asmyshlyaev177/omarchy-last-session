@@ -28,7 +28,8 @@ import shlex
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import cast
 
 from omarchy_last_session import config, hypr, log, restore, session, warn
@@ -49,16 +50,53 @@ POWER_ACTION = re.compile(r"omarchy-system[ -](logout|reboot|shutdown)")
 LOGIN_OPTION = "--login"
 
 
+@contextmanager
+def snapshot_lock() -> Generator[None, None, None]:
+    fd = session.try_lock_private(config.SESSION_FILE + ".lock", blocking=True)
+    assert fd is not None
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def set_shutdown_snapshot_guard(signature: str) -> None:
+    path = config.SESSION_FILE + ".shutdown"
+    if signature:
+        session.write_private(path, signature)
+    else:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def shutdown_snapshot_is_guarded() -> bool:
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not signature:
+        return False
+    try:
+        with session.open_private(config.SESSION_FILE + ".shutdown") as guard:
+            return guard.read() == signature
+    except FileNotFoundError:
+        return False
+
+
 def run_save() -> None:
-    print(f"saved {session.save_session()} windows to {config.SESSION_FILE}")
+    with snapshot_lock():
+        count = session.save_session()
+        set_shutdown_snapshot_guard("")
+    print(f"saved {count} windows to {config.SESSION_FILE}")
 
 
 def run_shutdown() -> None:
-    print(f"saved {session.save_session()} windows")
-    try:
-        session.copy_session_to(config.LAST_SHUTDOWN_FILE)
-    except OSError as e:
-        warn(f"could not keep a copy: {e}")
+    with snapshot_lock():
+        print(f"saved {session.save_session()} windows")
+        set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+        try:
+            session.copy_session_to(config.LAST_SHUTDOWN_FILE)
+        except OSError as e:
+            warn(f"could not keep a copy: {e}")
     stubborn = session.quit_session_keeping_apps()
     if stubborn:
         print(f"{len(stubborn)} app(s) did not exit in time")
@@ -166,9 +204,12 @@ def save_if_due(scheduler: session.SaveScheduler) -> float:
         if config.reload_if_changed():
             log(f"reloaded {config.CONFIG_FILE}")
         now = time.monotonic()
-        if scheduler.is_due(hypr.get_layout(), now):
-            session.save_session()
-            scheduler.mark_saved(now)
+        with snapshot_lock():
+            if shutdown_snapshot_is_guarded():
+                return config.SAVE_INTERVAL
+            if scheduler.is_due(hypr.get_layout(), now):
+                session.save_session()
+                scheduler.mark_saved(now)
         return scheduler.seconds_until_recheck(time.monotonic())
     except Exception as e:
         warn(f"save failed: {e}")

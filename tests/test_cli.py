@@ -31,6 +31,26 @@ class Shutdown(StateDirCase):
         self.assertEqual(self.run_shutdown([client("code"), client("foot")]), 0)
         self.assertEqual(sorted(w["class"] for w in self.read_session(self.copy)), ["code", "foot"])
 
+    def test_daemon_cannot_replace_shutdown_snapshot_until_next_login(self):
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "old-login"}):
+            self.run_shutdown([client("code"), client("foot")])
+            with (
+                mock.patch.object(session, "snapshot_windows", return_value=[]),
+                mock.patch.object(hypr, "get_layout", return_value={}),
+            ):
+                cli.save_if_due(session.SaveScheduler())
+                self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+                os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "new-login"
+                cli.save_if_due(session.SaveScheduler())
+        self.assertEqual(self.read_session(), [])
+
+    def test_manual_save_clears_shutdown_guard_when_power_action_is_abandoned(self):
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "old-login"}):
+            self.run_shutdown([client("code")])
+            with mock.patch.object(session, "snapshot_windows", return_value=[]):
+                cli.run_save()
+                self.assertFalse(cli.shutdown_snapshot_is_guarded())
+
     def test_copy_matches_the_snapshot_exactly(self):
         self.run_shutdown([client("code")])
         with open(self.session) as a, open(self.copy) as b:
