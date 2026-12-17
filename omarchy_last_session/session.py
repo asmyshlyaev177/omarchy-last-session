@@ -99,10 +99,11 @@ class SaveScheduler:
 
     def seconds_until_recheck(self, now: float) -> float:
         """How long the daemon may sleep if nothing happens."""
-        deadlines = [self.saved_at + config.SAVE_INTERVAL]
+        # While windows settle nothing can be saved, so the periodic deadline, which a
+        # shutdown guard can leave long past, does not count.
         if self.current != self.saved:
-            deadlines.append(self.still_since + config.SETTLE_DELAY)
-        return max(0.0, min(deadlines) - now)
+            return max(0.0, self.still_since + config.SETTLE_DELAY - now)
+        return max(0.0, self.saved_at + config.SAVE_INTERVAL - now)
 
 
 # Addresses of the windows the last snapshot could not save. The daemon saves every minute,

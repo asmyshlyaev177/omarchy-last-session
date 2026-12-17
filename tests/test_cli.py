@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -55,6 +56,48 @@ class Shutdown(StateDirCase):
             ):
                 cli.save_if_due(session.SaveScheduler())
         self.assertEqual(self.read_session(), [])
+
+    def test_apps_are_still_quit_when_the_shutdown_guard_cannot_be_written(self):
+        """Their windows are what the snapshot reopens; a full disk must not cost a browser its tabs."""
+        os.makedirs(config.SESSION_FILE + ".shutdown")
+        with (
+            mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}),
+            mock.patch.object(hypr, "query", return_value=[client("code")]),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
+            mock.patch.object(proc, "read_cmdline", return_value=["/bin/sh"]),
+            mock.patch.object(session, "quit_session_keeping_apps", return_value=set()) as quit_apps,
+            mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            self.assertEqual(cli.main(["shutdown"]), 0)
+        quit_apps.assert_called_once()
+        self.assertEqual([w["class"] for w in self.read_session()], ["code"])
+        self.assertIn("omarchy-last-session:", err.getvalue())
+
+    def test_the_quiet_period_starts_when_the_layout_is_read_not_before_the_lock(self):
+        """A shutdown holding the lock would otherwise age the change, and a half-closed
+        desktop could pass the settle check early."""
+        seen = []
+
+        class Recorder(session.SaveScheduler):
+            def is_due(self, layout, now):
+                seen.append(now)
+                return False
+
+        holder = session.lock_private(config.SESSION_FILE + ".lock")
+        released = []
+
+        def release_later():
+            time.sleep(0.3)
+            released.append(time.monotonic())
+            os.close(holder)
+
+        releaser = threading.Thread(target=release_later)
+        releaser.start()
+        with mock.patch.object(hypr, "get_layout", return_value={}):
+            cli.save_if_due(Recorder())
+        releaser.join()
+        self.assertGreaterEqual(seen[0], released[0])
 
     def test_manual_save_clears_shutdown_guard_when_power_action_is_abandoned(self):
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "old-login"}):

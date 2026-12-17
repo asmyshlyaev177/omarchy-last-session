@@ -95,7 +95,11 @@ def run_save() -> None:
 def run_shutdown() -> None:
     with snapshot_lock():
         print(f"saved {session.save_session()} windows")
-        set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+        # Without the guard the daemon may overwrite the snapshot, but the apps must still quit.
+        try:
+            set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+        except OSError as e:
+            warn(f"could not hold off the daemon's saves: {e}")
         try:
             session.copy_session_to(config.LAST_SHUTDOWN_FILE)
         except OSError as e:
@@ -206,10 +210,11 @@ def save_if_due(scheduler: session.SaveScheduler) -> float:
     try:
         if config.reload_if_changed():
             log(f"reloaded {config.CONFIG_FILE}")
-        now = time.monotonic()
         with snapshot_lock():
             if shutdown_snapshot_is_guarded():
                 return config.SAVE_INTERVAL
+            # Taken once the lock is held, so a wait for it does not count as quiet.
+            now = time.monotonic()
             if scheduler.is_due(hypr.get_layout(), now):
                 session.save_session()
                 scheduler.mark_saved(now)

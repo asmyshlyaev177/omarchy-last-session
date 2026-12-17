@@ -518,6 +518,13 @@ class SaveSchedule(unittest.TestCase):
         self.assertEqual(self.scheduler.seconds_until_recheck(5), 10)
         self.assertEqual(self.scheduler.seconds_until_recheck(12), 3)
 
+    def test_vanished_windows_after_an_overdue_save_sleep_until_their_settle(self):
+        """A shutdown guard holds saves off, so the periodic deadline can be long past; waking at it
+        would spin the daemon until the settle ends, since nothing can be saved before then."""
+        self.observe(self.AB, 0)
+        self.assertFalse(self.observe(self.A, 300))
+        self.assertEqual(self.scheduler.seconds_until_recheck(300), 10)
+
     def test_the_sleep_never_goes_negative(self):
         self.observe(self.A, 0)
         self.assertEqual(self.scheduler.seconds_until_recheck(999), 0)
