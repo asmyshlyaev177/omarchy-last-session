@@ -147,6 +147,23 @@ class RelaunchCommand(DesktopDirCase):
         with mock.patch.object(relaunch.shutil, "which", return_value="/bin/omarchy-games-vibes-launch"):
             self.assertEqual(relaunch.build_relaunch_command(client(cls)), "/bin/omarchy-games-vibes-launch")
 
+    def test_a_class_in_launchers_is_saved_by_its_launcher(self):
+        with (
+            mock.patch.dict(config.LAUNCHERS, {"my-app": "my-app-launch"}),
+            mock.patch.object(relaunch.shutil, "which", return_value="/bin/my-app-launch"),
+        ):
+            self.assertEqual(relaunch.build_relaunch_command(client("my-app")), "/bin/my-app-launch")
+
+    def test_a_launcher_that_is_not_installed_leaves_the_windows_own_command(self):
+        with (
+            mock.patch.dict(config.LAUNCHERS, {"my-app": "my-app-launch"}),
+            mock.patch.object(relaunch.shutil, "which", return_value=None),
+            mock.patch.object(proc, "read_cmdline", return_value=["/bin/my-app", "--open", "notes"]),
+            pretend_runnable(),
+        ):
+            cmd = relaunch.build_relaunch_command(client("my-app"))
+        self.assertEqual(cmd, "/bin/my-app --open notes")
+
     def test_steam_relaunches_its_client_not_the_game_it_was_started_for(self):
         """The window belongs to steamwebhelper, whose relative path cannot be
         replayed, so the command comes from a .desktop entry."""

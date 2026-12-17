@@ -105,6 +105,11 @@ class SaveScheduler:
         return max(0.0, min(deadlines) - now)
 
 
+# Addresses of the windows the last snapshot could not save. The daemon saves every minute,
+# so each is named in the log once, until it closes or can be saved.
+_unsaved_named: set[str] = set()
+
+
 def snapshot_windows() -> list[SavedWindow]:
     clients = list(hypr.get_managed_clients().values())
     seats = find_group_seats(clients)
@@ -113,14 +118,18 @@ def snapshot_windows() -> list[SavedWindow]:
     sessions = write_kitty_sessions(clients)
     windows: list[SavedWindow] = []
     launched: set[int] = set()
+    unsaved: set[str] = set()
     for client in clients:
         pid = client.get("pid", -1)
         if pid <= 0:
             continue
         cmd = relaunch.build_relaunch_command(client, sessions.get(pid))
         if not cmd:
-            workspace = hypr.format_workspace_selector(client["workspace"])
-            log(f"could not save {client['class']} on workspace {workspace}: no replayable launcher")
+            address = client.get("address", "")
+            unsaved.add(address)
+            if address not in _unsaved_named:
+                workspace = hypr.format_workspace_selector(client["workspace"])
+                log(f"could not save {client['class']} on workspace {workspace}: no replayable launcher")
             continue
         once = does_launch_once(client, pid in sessions)
         spawn = pid not in launched or not once
@@ -145,6 +154,8 @@ def snapshot_windows() -> list[SavedWindow]:
             entry["scrolling_width"] = scrolling_seat.width
             entry["scrolling_last"] = scrolling_seat.last
         windows.append(entry)
+    _unsaved_named.clear()
+    _unsaved_named.update(unsaved)
     return windows
 
 
@@ -294,17 +305,25 @@ def create_private(prefix: str, suffix: str, text: str) -> str:
     return path
 
 
-def try_lock_private(path: str, *, blocking: bool = False) -> int | None:
-    """The descriptor holding an exclusive flock on a state file, which closing it drops, or
-    None while another process holds it. The kernel drops it when the holder exits, however
-    it exits, so a killed holder leaves nothing behind."""
+def lock_private(path: str) -> int:
+    """The descriptor holding an exclusive flock on a state file, waiting while another process
+    holds it. Closing it drops the lock, and so does its holder exiting, however it exits."""
+    return flock_private(path, fcntl.LOCK_EX)
+
+
+def try_lock_private(path: str) -> int | None:
+    """As lock_private, but None at once while another process holds the lock."""
+    try:
+        return flock_private(path, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return None
+
+
+def flock_private(path: str, operation: int) -> int:
     ensure_private_state_dir()
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        return None
+        fcntl.flock(fd, operation)
     except BaseException:
         os.close(fd)
         raise

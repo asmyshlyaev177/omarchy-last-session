@@ -317,24 +317,22 @@ class LaunchedInParallel(RestoreHarness):
         win = saved_window("chrome-127.0.0.1__game-vibes-Default", ws=6)
         win["cmd"] = "chrome --app=https://127.0.0.1/game-vibes"
         with (
-            mock.patch.object(
-                launch.relaunch, "game_vibes_launcher", return_value="/bin/omarchy-games-vibes-launch"
-            ),
+            mock.patch("shutil.which", return_value="/bin/omarchy-games-vibes-launch"),
             mock.patch.object(launch, "exec_saved_command") as execute,
         ):
             launch.launch_saved_windows([win], {}, set())
         execute.assert_called_once_with("/bin/omarchy-games-vibes-launch", "{ workspace = '6 silent' }")
 
-    def test_game_vibes_class_cannot_replace_a_saved_sandbox_command(self):
+    def test_a_launcher_cannot_replace_a_saved_sandbox_command(self):
+        """The class is the sandboxed app's own to choose, so it must not pick a host program."""
         for cmd in ("flatpak run com.google.Chrome", "snap run chromium"):
             with self.subTest(cmd=cmd):
                 win = dict(saved_window("chrome-127.0.0.1__game-vibes-Default", ws=6), cmd=cmd)
                 with (
-                    mock.patch.object(launch.relaunch, "game_vibes_launcher") as studio,
+                    mock.patch("shutil.which", return_value="/bin/omarchy-games-vibes-launch"),
                     mock.patch.object(launch, "exec_saved_command") as execute,
                 ):
                     launch.launch_saved_windows([win], {}, set())
-                studio.assert_not_called()
                 execute.assert_called_once_with(cmd, "{ workspace = '6 silent' }")
 
     def test_group_members_carry_their_own_workspace_rule(self):

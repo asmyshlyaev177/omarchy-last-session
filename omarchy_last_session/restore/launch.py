@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from omarchy_last_session import agents, chromium, config, hypr, log, relaunch, session, warn
+from omarchy_last_session import agents, chromium, config, hypr, log, relaunch, sandbox, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
@@ -47,20 +47,16 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
         if not win["spawn"]:
             continue
         program = pairing.get_program_name(win["cmd"])
-        studio = (
-            relaunch.game_vibes_launcher(win["class"])
-            if program in {"chrome", "google-chrome", "google-chrome-stable", "omarchy-games-vibes-launch"}
-            else None
-        )
-        # Studio opens Chrome through its launcher, so it must also wait
-        # for browser session restore rather than starting the browser first.
-        for browser in sorted(starting if studio else starting & {program}):
+        # The class is a sandboxed app's own to choose, so it cannot pick a host program.
+        launcher = None if sandbox.is_sandbox_command(win["cmd"]) else relaunch.find_launcher(win["class"])
+        # A launcher may start any browser itself, so every browser still restoring its session goes first.
+        for browser in sorted(starting if launcher else starting & {program}):
             starting.remove(browser)
             wait_for_program(browser)
         if win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
             chromium.prepare_restore(win["class"], win["cmd"])
             starting.add(program)
-        command = shlex.quote(studio) if studio else win["cmd"]
+        command = shlex.quote(launcher) if launcher else win["cmd"]
         if win["class"].startswith("org.omarchy."):
             command = agents.resume_command(command)
         exec_saved_command(command, build_exec_rules(win, origins))

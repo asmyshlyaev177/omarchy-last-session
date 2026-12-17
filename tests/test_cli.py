@@ -44,6 +44,18 @@ class Shutdown(StateDirCase):
                 cli.save_if_due(session.SaveScheduler())
         self.assertEqual(self.read_session(), [])
 
+    def test_daemon_saves_again_once_a_cancelled_power_action_is_long_past(self):
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "same-login"}):
+            self.run_shutdown([client("code")])
+            later = time.time() + config.SHUTDOWN_GUARD_SECONDS + 1
+            with (
+                mock.patch.object(session, "snapshot_windows", return_value=[]),
+                mock.patch.object(hypr, "get_layout", return_value={}),
+                mock.patch.object(time, "time", return_value=later),
+            ):
+                cli.save_if_due(session.SaveScheduler())
+        self.assertEqual(self.read_session(), [])
+
     def test_manual_save_clears_shutdown_guard_when_power_action_is_abandoned(self):
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "old-login"}):
             self.run_shutdown([client("code")])

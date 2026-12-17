@@ -2,7 +2,7 @@
 
 Session restore for [Omarchy](https://omarchy.org): saves the windows you have open and brings them back after a reboot, shutdown, logout or crash. An Omarchy shell plugin for Hyprland 0.55+.
 
-Windows with a replayable launcher are restored on their saved workspace and monitor. Apps with built-in session support can also recover their own tabs or documents. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Game Vibes Studio opens through Omarchy’s launcher so its local server gets a fresh start. Saving is automatic, so there is no save step before you power off.
+Windows with a replayable launcher are restored on their saved workspace and monitor. Apps with built-in session support can also recover their own tabs or documents. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Game Vibes Studio opens through Omarchy’s launcher so its local server gets a fresh start, and another app can be given a launcher under `[launchers]` in the config file. Saving is automatic, so there is no save step before you power off.
 
 Python 3.9, standard library only. No compositor patches and no extra daemons.
 
@@ -57,7 +57,7 @@ Omarchy closes every window, one at a time, about two seconds before it powers o
 
 Paste what it prints inside the outer braces of `~/.config/omarchy/extensions/omarchy-menu.jsonc`. If the file does not exist, create it with the rows between `{` and `}`. The menu reloads the file on save.
 
-Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon. After `shutdown` captures the desktop, automatic saves pause for that Hyprland session so closing apps cannot overwrite the snapshot. If you cancel the power action and keep working, run the plugin’s `save` command to take a new snapshot and resume automatic saves. `last-shutdown.json` is a diagnostic copy. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon. After `shutdown` captures the desktop, automatic saves pause for that Hyprland session so closing apps cannot overwrite the snapshot. If you cancel the power action and keep working, automatic saves resume after five minutes, or at once when you run the plugin’s `save` command. `last-shutdown.json` is a diagnostic copy. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
 
 ## What comes back
 
@@ -117,12 +117,13 @@ The config file is `~/.config/omarchy/last-session.ini`. The plugin writes it th
 | `title_settle` | seconds restore waits for an app's windows to turn up and for their titles to stop changing, which is what tells a browser's windows apart | `5` |
 | `max_preexisting_windows` | windows that may already be open before restore refuses to run | `3` |
 
-Two tables, one row per window class:
+Three tables, one row per window class:
 
 | Section | Row | Ships with |
 | --- | --- | --- |
 | `[terminals]` | `class = binary, working-directory flag[, flag that runs a program]` | kitty, foot, Alacritty, ghostty |
 | `[chromium-browsers]` | `class = profile directory under ~/.config`; each gets `--restore-last-session` and the clean-exit mark, and is asked to quit first when it runs with no window, as Omarchy keeps the default browser | Brave, Chromium, Chrome, Edge |
+| `[launchers]` | `class = program` that reopens the window in place of its own command line, when the program is installed | Game Vibes Studio |
 
 Lists are comma separated. Quotes around a value are dropped, `#` after a value starts a comment, and a `state_dir` that is not absolute is taken from your home. Steam and AppImages need no entry: their command lines cannot be replayed, so each is relaunched through its `.desktop` entry.
 

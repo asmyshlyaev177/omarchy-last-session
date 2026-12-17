@@ -133,6 +133,10 @@ def parse_terminal(text: str) -> Terminal | None:
     return (parts[0], parts[1], parts[2] if len(parts) == 3 else None)
 
 
+def parse_program(text: str) -> str | None:
+    return os.path.expanduser(unquote(text)) or None
+
+
 def parse_profile_dir(text: str) -> str | None:
     """Under ~/.config unless absolute; ~ is expanded so it does not end up under it."""
     return os.path.expanduser(unquote(text)) or None
@@ -168,6 +172,14 @@ TABLES: dict[str, tuple[dict[str, Any], str, Callable[[str], object]]] = {
         "cleanly exited, since Chromium restores no tabs after what it took for a crash.",
         parse_profile_dir,
     ),
+    "launchers": (
+        {"chrome-127.0.0.1__game-vibes-Default": "omarchy-games-vibes-launch"},
+        "Apps reopened through a program of their own instead of their window's command line,\n"
+        "by window class. Game Vibes Studio's page lives on a local server that has to start\n"
+        "afresh, so its window's address is no use after a reboot. Restore also uses the\n"
+        "program for a window saved before its row was added.",
+        parse_program,
+    ),
 }
 DEFAULTS: Settings = {key: default for key, (default, _) in SETTINGS.items()}
 DEFAULTS.update({name: rows for name, (rows, _, _) in TABLES.items()})
@@ -199,6 +211,9 @@ DESKTOP_DIRS = (
 
 GRACEFUL_QUIT_TIMEOUT = 10
 DAEMON_INITIAL_DELAY = 90
+# How long the daemon leaves a shutdown snapshot alone. It outlasts Omarchy closing the windows
+# and systemd's 90-second stop timeout; past it the power action was cancelled, and saving resumes.
+SHUTDOWN_GUARD_SECONDS = 300
 SPAWN_STAGGER = 0.3
 BROWSER_START_TIMEOUT = 15
 
@@ -298,6 +313,7 @@ TUI_PROGRAMS: frozenset[str]
 SHELLS: frozenset[str]
 TERMINALS: dict[str, Terminal]
 CHROMIUM_BROWSERS: dict[str, str]
+LAUNCHERS: dict[str, str]
 RESTORE_FLAGS: dict[str, str]
 SESSION_KEEPING_CLASSES: frozenset[str]
 SINGLE_INSTANCE_CLASSES: frozenset[str]
@@ -312,7 +328,8 @@ def apply(settings: Settings) -> None:
     """Sets the knobs the other modules read."""
     global STATE_DIR, SESSION_FILE, DISABLE_FLAG, LAST_SHUTDOWN_FILE, LAST_RESTORE_FILE
     global KITTY_SESSION_FILE, KITTY_SESSION_GLOB, EXCLUDE_CLASSES, TUI_PROGRAMS, SHELLS
-    global TERMINALS, CHROMIUM_BROWSERS, RESTORE_FLAGS, SESSION_KEEPING_CLASSES, SINGLE_INSTANCE_CLASSES
+    global TERMINALS, CHROMIUM_BROWSERS, LAUNCHERS, RESTORE_FLAGS, SESSION_KEEPING_CLASSES
+    global SINGLE_INSTANCE_CLASSES
     global SETTLE_DELAY, SAVE_INTERVAL, SWEEP_TIMEOUT, TITLE_SETTLE, MAX_PREEXISTING_WINDOWS
     global RESTORED_INSTANCE_FILE, RESTORE_LOCK_FILE
     # A relative path is taken from home, so every command resolves it alike whatever its cwd.
@@ -333,6 +350,7 @@ def apply(settings: Settings) -> None:
     SHELLS = frozenset(settings["shells"])
     TERMINALS = dict(settings["terminals"])
     CHROMIUM_BROWSERS = dict(settings["chromium-browsers"])
+    LAUNCHERS = dict(settings["launchers"])
     RESTORE_FLAGS = dict.fromkeys(CHROMIUM_BROWSERS, RESTORE_FLAG)
     # Sent SIGTERM at shutdown so they write their windows down.
     SESSION_KEEPING_CLASSES = frozenset(CHROMIUM_BROWSERS) | frozenset(settings["session_keeping"])

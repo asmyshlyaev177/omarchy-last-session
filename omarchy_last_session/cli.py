@@ -52,8 +52,7 @@ LOGIN_OPTION = "--login"
 
 @contextmanager
 def snapshot_lock() -> Generator[None, None, None]:
-    fd = session.try_lock_private(config.SESSION_FILE + ".lock", blocking=True)
-    assert fd is not None
+    fd = session.lock_private(config.SESSION_FILE + ".lock")
     try:
         yield
     finally:
@@ -72,12 +71,16 @@ def set_shutdown_snapshot_guard(signature: str) -> None:
 
 
 def shutdown_snapshot_is_guarded() -> bool:
+    """While this login is shutting down. A cancelled power action leaves the guard behind,
+    so it lapses with age rather than stopping the daemon's saves for the rest of the login."""
     signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     if not signature:
         return False
     try:
         with session.open_private(config.SESSION_FILE + ".shutdown") as guard:
-            return guard.read() == signature
+            age = time.time() - os.fstat(guard.fileno()).st_mtime
+            # A clock set back makes the age negative; saving again is the safe side.
+            return guard.read() == signature and 0 <= age < config.SHUTDOWN_GUARD_SECONDS
     except FileNotFoundError:
         return False
 

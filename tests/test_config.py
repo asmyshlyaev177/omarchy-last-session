@@ -150,6 +150,10 @@ class Tables(ConfigFileCase):
         self.assertIn("vivaldi-stable", config.SESSION_KEEPING_CLASSES)
         self.assertNotIn("brave-browser", config.SESSION_KEEPING_CLASSES)
 
+    def test_a_launchers_row_names_the_program_for_a_class(self):
+        self.reload_with({"launchers": {"my-app": "my-app-launch"}})
+        self.assertEqual(config.LAUNCHERS, {"my-app": "my-app-launch"})
+
     def test_an_empty_section_is_an_empty_table(self):
         self.reload_with("[chromium-browsers]\n")
         self.assertEqual(config.CHROMIUM_BROWSERS, {})

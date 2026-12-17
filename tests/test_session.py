@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -26,6 +27,16 @@ class Save(StateDirCase):
         self.write_session([{"class": "code"}])
         self.assertEqual(self.save_with([]), 0)
         self.assertEqual(self.read_session(), [])
+
+    def test_a_window_with_no_launcher_is_named_once_while_it_stays_open(self):
+        """The daemon saves every minute, so naming it on every save would flood the log."""
+        stuck, also_stuck = client("no-launcher-anywhere"), client("no-launcher-either")
+        with mock.patch.object(sys, "stdout", io.StringIO()) as out:
+            for clients in ([stuck], [stuck], [stuck, also_stuck]):
+                self.assertEqual(self.save_with(clients, cmdline=("./gone",)), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len([line for line in lines if "no-launcher-anywhere" in line]), 1)
+        self.assertEqual(len([line for line in lines if "no-launcher-either" in line]), 1)
 
     def test_second_window_of_one_process_is_not_respawned(self):
         two = [
@@ -240,6 +251,24 @@ class PrivateState(StateDirCase):
     def load_quietly(self):
         with mock.patch.object(sys, "stderr", io.StringIO()) as err:
             return session.load_session(), err.getvalue()
+
+    def test_a_waiting_lock_is_granted_once_its_holder_lets_go(self):
+        """The daemon waits for a shutdown snapshot in progress instead of skipping or racing it."""
+        path = os.path.join(self.state, "session.json.lock")
+        holder = session.lock_private(path)
+        self.assertIsNone(session.try_lock_private(path))
+        granted = threading.Event()
+
+        def wait_for_lock():
+            os.close(session.lock_private(path))
+            granted.set()
+
+        waiter = threading.Thread(target=wait_for_lock)
+        waiter.start()
+        self.assertFalse(granted.wait(0.2))
+        os.close(holder)
+        waiter.join(5)
+        self.assertTrue(granted.is_set())
 
     def test_the_state_directory_is_created_for_this_user_only(self):
         self.with_umask(0o000)

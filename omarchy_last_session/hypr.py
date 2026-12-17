@@ -268,17 +268,7 @@ class EventStream:
         is held over, so none is missed at a chunk boundary."""
         lines = (self._partial + chunk).split(b"\n")
         self._partial = lines.pop()
-        return any(is_placement_event(line) for line in lines)
-
-
-def is_placement_event(line: bytes) -> bool:
-    event, _, payload = line.partition(b">>")
-    if event in PLACEMENT_EVENTS:
-        return True
-    if event == b"windowtitlev2":
-        _, _, title = payload.partition(b",")
-        return get_codex_title_id(title.decode("utf-8", errors="replace")) is not None
-    return False
+        return any(line.split(b">>", 1)[0] in PLACEMENT_EVENTS for line in lines)
 
 
 def get_instance_dir() -> str | None:
@@ -327,7 +317,8 @@ def wait_for_placement_change(stream: EventStream | None, timeout: float) -> boo
 
 
 def get_layout() -> Layout:
-    """Every managed window's placement and any detected agent thread ID, by address."""
+    """Every managed window's placement and any agent thread ID, by address. Titles are left
+    out: they change without the window moving. A thread ID is saved by the timed save."""
     return {address: get_placement(client) for address, client in get_managed_clients().items()}
 
 

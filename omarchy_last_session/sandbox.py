@@ -13,6 +13,8 @@ from typing import NamedTuple, cast
 from omarchy_last_session import files, proc
 
 FLATPAK_INSTANCES = ".flatpak"
+FLATPAK_RUN = ["flatpak", "run"]
+SNAP_RUN = ["snap", "run"]
 FLATPAK_APP_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)+$")
 FLATPAK_FIELD = re.compile(r"^[A-Za-z0-9_.-]+$")
 # The scope `snap run` puts an app in; a hook's, snap.<snap>.hook.<hook>-<uuid>, does not match.
@@ -35,10 +37,18 @@ def build_sandbox_command(pid: int) -> str | None:
     flatpak = find_flatpak_app(pid)
     if flatpak is not None:
         return shlex.join(
-            ["flatpak", "run", f"--branch={flatpak.branch}", f"--arch={flatpak.arch}", flatpak.app_id]
+            FLATPAK_RUN + [f"--branch={flatpak.branch}", f"--arch={flatpak.arch}", flatpak.app_id]
         )
     snap = find_snap_app(pid)
-    return shlex.join(["snap", "run", snap]) if snap else None
+    return shlex.join(SNAP_RUN + [snap]) if snap else None
+
+
+def is_sandbox_command(cmd: str) -> bool:
+    """A command build_sandbox_command wrote, which restore replays as it is."""
+    try:
+        return shlex.split(cmd)[:2] in (FLATPAK_RUN, SNAP_RUN)
+    except ValueError:
+        return False
 
 
 def get_flatpak_instances_dir() -> str:

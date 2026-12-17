@@ -29,11 +29,10 @@ WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__
 INSTALLED_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-[^-]+$")
 
 
-def game_vibes_launcher(cls: str) -> str | None:
-    """Studio needs a new local server and a fresh browser boot URL."""
-    if cls == "chrome-127.0.0.1__game-vibes-Default":
-        return shutil.which("omarchy-games-vibes-launch")
-    return None
+def find_launcher(cls: str) -> str | None:
+    """The [launchers] program for this class, when it is installed."""
+    program = config.LAUNCHERS.get(cls)
+    return shutil.which(program) if program else None
 
 
 def build_relaunch_command(client: hypr.Client, session_file: str | None = None) -> str | None:
@@ -43,9 +42,9 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     # replayed on the host, either would run code outside the sandbox.
     if not proc.is_host_process(pid):
         return sandbox.build_sandbox_command(pid)
-    studio = game_vibes_launcher(cls)
-    if studio:
-        return shlex.quote(studio)
+    launcher = find_launcher(cls)
+    if launcher:
+        return shlex.quote(launcher)
     if session_file:
         return shlex.join([config.TERMINALS[cls][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
