@@ -11,7 +11,7 @@ import shutil
 import urllib.parse
 from collections.abc import Iterator
 
-from omarchy_last_session import config, hypr, proc, sandbox
+from omarchy_last_session import agents, config, hypr, proc, sandbox
 
 HOME = os.path.expanduser("~")
 APP_FLAG = "--app="
@@ -29,6 +29,12 @@ WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__
 INSTALLED_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-[^-]+$")
 
 
+def find_launcher(cls: str) -> str | None:
+    """The [launchers] program for this class, when it is installed."""
+    program = config.LAUNCHERS.get(cls)
+    return shutil.which(program) if program else None
+
+
 def build_relaunch_command(client: hypr.Client, session_file: str | None = None) -> str | None:
     """The shell command that recreates this window's process, or None."""
     pid, cls = client["pid"], client.get("class", "")
@@ -36,6 +42,9 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     # replayed on the host, either would run code outside the sandbox.
     if not proc.is_host_process(pid):
         return sandbox.build_sandbox_command(pid)
+    launcher = find_launcher(cls)
+    if launcher:
+        return shlex.quote(launcher)
     if session_file:
         return shlex.join([config.TERMINALS[cls][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
@@ -44,6 +53,8 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
+    if cls.startswith("org.omarchy.") and cmd:
+        cmd = agents.resume_command(cmd, pid, client.get("title", ""))
     return add_restore_flag(cmd, cls) if cmd else None
 
 

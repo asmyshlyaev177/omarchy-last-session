@@ -2,7 +2,7 @@
 
 Session restore for [Omarchy](https://omarchy.org): saves the windows you have open and brings them back after a reboot, shutdown, logout or crash. An Omarchy shell plugin for Hyprland 0.55+.
 
-Every window is restored on the workspace and monitor it was on. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Saving is automatic, so there is no save step before you power off.
+Windows with a replayable launcher are restored on their saved workspace and monitor. Apps with built-in session support can also recover their own tabs or documents. Floating windows keep their position and size. On ordinary ungrouped, non-fullscreen workspaces using rightward Scrolling, tiled columns, widths and stacks are also restored when all tiles are present. If a tile had focus when saved, its focus and the viewport are restored too. Pinned, fullscreen and grouped windows come back in that state, and a group keeps its tab order and the tab it showed. Terminals reopen in their last working directory, browsers keep their tabs, and web apps opened from a Chromium browser come back as their own windows. Game Vibes Studio opens through Omarchy’s launcher so its local server gets a fresh start, and another app can be given a launcher under `[launchers]` in the config file. Saving is automatic, so there is no save step before you power off.
 
 Python 3.9, standard library only. No compositor patches and no extra daemons.
 
@@ -57,7 +57,7 @@ Omarchy closes every window, one at a time, about two seconds before it powers o
 
 Paste what it prints inside the outer braces of `~/.config/omarchy/extensions/omarchy-menu.jsonc`. If the file does not exist, create it with the rows between `{` and `}`. The menu reloads the file on save.
 
-Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon. After `shutdown` captures the desktop, automatic saves pause for that Hyprland session so closing apps cannot overwrite the snapshot. If you cancel the power action and keep working, automatic saves resume after five minutes, or at once when you run the plugin’s `save` command. `last-shutdown.json` is a diagnostic copy. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
 
 ## What comes back
 
@@ -86,9 +86,11 @@ Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` so
 
 ## Limits
 
-- Exact tiling outside the supported Scrolling workspaces. If a tile is missing, there is an extra tile, or the live columns do not establish a rightward layout, windows use normal placement instead. Older snapshots gain Scrolling metadata on the next save.
+- Dwindle restores tile order on ordinary workspaces with two or more tiles when the saved and live split arrangements match. Grouped or fullscreen windows and missing or extra tiles trigger normal placement. Hyprland determines split sizes.
+- Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
+- Omarchy agent terminals use an exact session ID when available. For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`). While saving, the plugin captures the ID from the live window title and records it in that window’s launch command. On the next login, restore uses the saved ID or opens the Codex session picker if the command has no ID. Other harnesses reopen normally if an exact ID is unavailable.
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
-- An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
+- Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.
 - Titles and floating geometry changed in the last minute before a crash. A clean shutdown loses neither.
 - Same-class windows from one process are told apart by their titles, so two showing the same thing can end up in each other's places. Every pairing is logged.
@@ -115,12 +117,13 @@ The config file is `~/.config/omarchy/last-session.ini`. The plugin writes it th
 | `title_settle` | seconds restore waits for an app's windows to turn up and for their titles to stop changing, which is what tells a browser's windows apart | `5` |
 | `max_preexisting_windows` | windows that may already be open before restore refuses to run | `3` |
 
-Two tables, one row per window class:
+Three tables, one row per window class:
 
 | Section | Row | Ships with |
 | --- | --- | --- |
 | `[terminals]` | `class = binary, working-directory flag[, flag that runs a program]` | kitty, foot, Alacritty, ghostty |
 | `[chromium-browsers]` | `class = profile directory under ~/.config`; each gets `--restore-last-session` and the clean-exit mark, and is asked to quit first when it runs with no window, as Omarchy keeps the default browser | Brave, Chromium, Chrome, Edge |
+| `[launchers]` | `class = program` that reopens the window in place of its own command line, when the program is installed | Game Vibes Studio |
 
 Lists are comma separated. Quotes around a value are dropped, `#` after a value starts a comment, and a `state_dir` that is not absolute is taken from your home. Steam and AppImages need no entry: their command lines cannot be replayed, so each is relaunched through its `.desktop` entry.
 

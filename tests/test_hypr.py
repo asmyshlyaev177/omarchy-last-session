@@ -200,6 +200,11 @@ class Events(unittest.TestCase):
         self.send("windowtitle>>0xa", "windowtitlev2>>0xa,BTC 80156.6", "activewindow>>foot,x")
         self.assertEqual(self.wait(), (True, False))
 
+    def test_a_codex_thread_id_in_a_title_does_not_wake_it(self):
+        """Codex retitles its window with every activity change; the save_interval save picks the ID up."""
+        self.send("windowtitlev2>>0xa,My project · Working · 12345678-1234-7123-8123-123456789abc")
+        self.assertEqual(self.wait(), (True, False))
+
     def test_focus_and_layout_changes_do_not_wake_it(self):
         self.send("activewindowv2>>0xa", "focusedmon>>DP-9,3", "activelayout>>kbd,us")
         self.assertEqual(self.wait(), (True, False))
@@ -268,6 +273,20 @@ class Layout(unittest.TestCase):
         self.assertNotIn("title", layout["0x1"])
         self.assertNotIn("focusHistoryID", layout["0x1"])
         self.assertEqual(layout["0x1"]["workspace"], {"id": 2})
+
+    def test_a_new_codex_thread_id_changes_an_agent_windows_layout(self):
+        """No event wakes the daemon for it, so the layout must differ for the timed save to write it."""
+
+        def layout_with(cls, title):
+            window = {"address": "0x1", "class": cls, "mapped": True, "title": title, "workspace": {"id": 2}}
+            with mock.patch.object(hypr, "query", return_value=[window]):
+                return hypr.get_layout()
+
+        thread = "12345678-1234-7123-8123-123456789abc"
+        self.assertNotEqual(
+            layout_with("org.omarchy.agent", "codex"), layout_with("org.omarchy.agent", f"codex · {thread}")
+        )
+        self.assertEqual(layout_with("code", "notes"), layout_with("code", f"notes · {thread}"))
 
 
 class ManagedClients(unittest.TestCase):

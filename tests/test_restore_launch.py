@@ -313,6 +313,28 @@ class LaunchedInParallel(RestoreHarness):
     """Every window is launched before any of them is waited for, so a slow
     app overlaps with the others instead of holding up the queue."""
 
+    def test_legacy_game_vibes_snapshot_starts_the_server_through_its_launcher(self):
+        win = saved_window("chrome-127.0.0.1__game-vibes-Default", ws=6)
+        win["cmd"] = "chrome --app=https://127.0.0.1/game-vibes"
+        with (
+            mock.patch("shutil.which", return_value="/bin/omarchy-games-vibes-launch"),
+            mock.patch.object(launch, "exec_saved_command") as execute,
+        ):
+            launch.launch_saved_windows([win], {}, set())
+        execute.assert_called_once_with("/bin/omarchy-games-vibes-launch", "{ workspace = '6 silent' }")
+
+    def test_a_launcher_cannot_replace_a_saved_sandbox_command(self):
+        """The class is the sandboxed app's own to choose, so it must not pick a host program."""
+        for cmd in ("flatpak run com.google.Chrome", "snap run chromium"):
+            with self.subTest(cmd=cmd):
+                win = dict(saved_window("chrome-127.0.0.1__game-vibes-Default", ws=6), cmd=cmd)
+                with (
+                    mock.patch("shutil.which", return_value="/bin/omarchy-games-vibes-launch"),
+                    mock.patch.object(launch, "exec_saved_command") as execute,
+                ):
+                    launch.launch_saved_windows([win], {}, set())
+                execute.assert_called_once_with(cmd, "{ workspace = '6 silent' }")
+
     def test_group_members_carry_their_own_workspace_rule(self):
         """They used to be launched bare, one at a time, so that a focused
         group would absorb each one as it opened."""

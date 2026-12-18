@@ -809,6 +809,43 @@ class LiveRestore(unittest.TestCase):
         with open(os.path.join(state, "session.json")) as f:
             return json.load(f)
 
+    def test_dwindle_pair_returns_to_saved_sides_after_a_reboot(self):
+        c = self.comp
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        c.open_window("foot --app-id=left")
+        c.open_window("foot --app-id=right")
+        before = self.boxes()
+        self.assertLess(before["left"][1][0], before["right"][1][0])
+        self.snapshot("shutdown", "state")
+
+        c.shutdown()
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 1 } })")
+        restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assertEqual(self.boxes(), before, c.requests())
+
+    def test_three_dwindle_windows_round_trip_across_a_reboot(self):
+        c = self.comp
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        for name in ("editor", "notes", "chat"):
+            opened = address(c.open_window(f"foot --app-id={name}"))
+            c.dispatch(f"hl.dsp.focus({{ window = {opened} }})")
+        before = self.boxes()
+        saved = self.snapshot("shutdown", "state")
+        self.assertEqual(len(saved["windows"]), 3)
+
+        c.shutdown()
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assertEqual(self.boxes(), before, c.requests())
+
     def test_session_round_trips_across_a_reboot(self):
         self.comp.boot(MONITORS)
         self.build_session()
