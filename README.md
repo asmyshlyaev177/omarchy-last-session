@@ -41,7 +41,7 @@ omarchy plugin remove io.github.asmyshlyaev177.last-session
 rm -r ~/.local/state/omarchy-last-session ~/.config/omarchy/last-session.ini
 ```
 
-Whatever you added by hand stays: the power menu actions, and the menu entry below, which hides itself while the plugin is gone.
+Whatever you added by hand stays: the power menu actions, the lines in your Hyprland config, which do nothing while the plugin is gone, and the menu entry below, which hides itself then.
 
 ### What it writes
 
@@ -57,7 +57,23 @@ Omarchy closes every window, one at a time, about two seconds before it powers o
 
 Paste what it prints inside the outer braces of `~/.config/omarchy/extensions/omarchy-menu.jsonc`. If the file does not exist, create it with the rows between `{` and `}`. The menu reloads the file on save.
 
-Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon. After `shutdown` captures the desktop, automatic saves pause for that Hyprland session so closing apps cannot overwrite the snapshot. If you cancel the power action and keep working, automatic saves resume after five minutes, or at once when you run the plugin’s `save` command. `last-shutdown.json` is a diagnostic copy. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+Each power row is a copy of Omarchy's own Logout, Reboot or Shutdown row, with the same icon and label, whose action runs the plugin's `shutdown` first. The guard in each action means the plugin being removed changes nothing: the row skips straight to powering off. Leave suspend and hibernate alone, they resume the live session. Use the configured power menu rows to take the shutdown snapshot and begin the power action together. Other exit paths use the latest snapshot written by the daemon, unless you also set up [the next section](#the-reboot-after-an-update). After `shutdown` captures the desktop, automatic saves pause for that Hyprland session so closing apps cannot overwrite the snapshot. If you cancel the power action and keep working, automatic saves resume after five minutes, or at once when you run the plugin’s `save` command. `last-shutdown.json` is a diagnostic copy. The remaining row opens the config file, as described under [Open it from the Omarchy menu](#open-it-from-the-omarchy-menu).
+
+### The reboot after an update
+
+The rows above cover the menu. After a kernel update, `omarchy update` offers a reboot of its own, which skips them. The plugin can stand in front of the command that both of them call. Print the lines for that with:
+
+```sh
+~/.config/omarchy/plugins/io.github.asmyshlyaev177.last-session/bin/omarchy-last-session hyprland
+```
+
+Paste them at the end of `~/.config/hypr/hyprland.lua`, after the line that loads Omarchy's defaults, then log out and in. From then on `omarchy-system logout`, `reboot`, `firmware` and `shutdown` run the plugin's `shutdown` first, wherever they are called by that name. That includes the menu, so the power rows are no longer needed. Keeping them does no harm.
+
+If a power action fails and you start another one within five minutes, the first snapshot is kept, because the first attempt has closed your windows. Run the plugin's `save` command first if you want the desktop as it is now.
+
+It needs Omarchy 4.5.0 or newer. If saving fails or takes longer than 30 seconds, Omarchy's own script runs anyway. `omarchy reboot`, `omarchy system reboot` and `systemctl reboot` don't look the command up on `PATH`, so they use the latest snapshot written by the daemon. If you reset your Hyprland config, paste the lines again.
+
+To check it, run `type -P omarchy-system` in a terminal you opened after logging in. It prints a path that ends in `last-session/shim/omarchy-system`.
 
 ## What comes back
 
@@ -139,7 +155,7 @@ touch ~/.local/state/omarchy-last-session/disabled
 
 ## Command line
 
-Six commands, which work without the shell service. `restore --login` runs at login and `daemon` after it, and a plain `restore` reopens the session whenever you ask; `save` and `shutdown` are for your own scripts; `config` opens the config file in your editor; `menu` prints the rows for your menu file.
+Seven commands, which work without the shell service. `restore --login` runs at login and `daemon` after it, and a plain `restore` reopens the session whenever you ask; `save` and `shutdown` are for your own scripts; `config` opens the config file in your editor; `menu` prints the rows for your menu file, and `hyprland` the lines for your Hyprland config.
 
 ```sh
 ~/.config/omarchy/plugins/io.github.asmyshlyaev177.last-session/bin/omarchy-last-session save
@@ -193,7 +209,7 @@ The code is the `omarchy_last_session` package; `bin/omarchy-last-session` only 
 | `session` | the snapshot file, the daemon's schedule, the graceful quit at shutdown |
 | `restore` | the restore pass |
 | `notification` | the toast shown while restore runs, sent and taken down through Omarchy's own commands |
-| `cli` | the six commands |
+| `cli` | the seven commands |
 
 The unit tests need no compositor: `/proc` and `hyprctl` are read through named functions the tests substitute. The live tests drive the plugin against a real Hyprland in a container, with stand-in apps for the shapes that break restore.
 
