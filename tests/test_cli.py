@@ -106,70 +106,64 @@ class Shutdown(StateDirCase):
                 cli.run_save()
                 self.assertFalse(cli.shutdown_snapshot_is_guarded())
 
-    def run_shutdown_once(self, clients):
-        """The desktop as the shim finds it; returns how often apps were asked to quit."""
-        with (
-            mock.patch.object(hypr, "query", return_value=clients),
-            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
-            mock.patch.object(proc, "read_cmdline", return_value=["/bin/sh"]),
-            mock.patch.object(session, "quit_session_keeping_apps", return_value=set()) as quit_apps,
-            mock.patch.object(sys, "stdout", io.StringIO()),
-            mock.patch.object(sys, "stderr", io.StringIO()),
-        ):
-            self.assertEqual(cli.main([cli.SHUTDOWN_ONCE_COMMAND]), 0)
-        return quit_apps.call_count
-
-    def test_the_shim_saves_and_quits_apps_like_shutdown(self):
-        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
-            self.assertEqual(self.run_shutdown_once([client("code"), client("foot")]), 1)
-            self.assertTrue(cli.shutdown_snapshot_is_guarded())
-        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
-
-    def test_the_shim_keeps_the_snapshot_of_the_menu_row_that_ran_before_it(self):
-        """The row's shutdown has made the browser and VS Code quit by then."""
+    def test_a_second_shutdown_keeps_the_snapshot_of_the_first(self):
+        """A menu row and the shim both run it for one reboot, and a second press runs it again, in
+        any order. The first one has made the browser and VS Code quit by then."""
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
             self.run_shutdown([client("code"), client("foot")])
-            self.assertEqual(self.run_shutdown_once([client("foot")]), 1)
-        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+            with mock.patch.object(session, "quit_session_keeping_apps", return_value=set()) as quit_apps:
+                with mock.patch.object(sys, "stdout", io.StringIO()):
+                    cli.run_shutdown()
+        quit_apps.assert_called_once()
+        for path in (self.session, self.copy):
+            self.assertEqual(sorted(w["class"] for w in self.read_session(path)), ["code", "foot"])
 
-    def test_the_shim_waits_for_a_menu_row_that_is_still_saving(self):
-        """Deciding before it has the lock, it would save over the row's snapshot."""
+    def test_a_shutdown_waits_for_one_that_is_still_saving(self):
+        """Deciding before it has the lock, it would save over the other's snapshot."""
         holder = session.lock_private(config.SESSION_FILE + ".lock")
 
-        def finish_the_row():
+        def finish_the_first():
             time.sleep(0.3)
             self.write_session([{"class": "code"}, {"class": "foot"}])
             cli.set_shutdown_snapshot_guard("this-login")
             os.close(holder)
 
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
-            row = threading.Thread(target=finish_the_row)
-            row.start()
-            self.run_shutdown_once([client("foot")])
-            row.join()
+            first = threading.Thread(target=finish_the_first)
+            first.start()
+            self.run_shutdown([client("foot")])
+            first.join()
         self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
 
-    def test_the_shim_protects_a_kept_snapshot_for_the_full_time_again(self):
+    def test_a_kept_snapshot_is_protected_for_the_full_time_again(self):
         guard = config.SESSION_FILE + ".shutdown"
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
             self.run_shutdown([client("code"), client("foot")])
             almost_over = time.time() - config.SHUTDOWN_GUARD_SECONDS + 30
             os.utime(guard, (almost_over, almost_over))
-            self.run_shutdown_once([client("foot")])
+            self.run_shutdown([client("foot")])
         self.assertGreater(os.stat(guard).st_mtime, almost_over + 60)
-        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
 
-    def test_the_shim_saves_again_after_the_last_logins_shutdown(self):
+    def test_a_shutdown_saves_again_after_the_last_logins(self):
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "last-login"}):
             self.run_shutdown([client("code")])
             os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "this-login"
-            self.run_shutdown_once([client("foot")])
+            self.run_shutdown([client("foot")])
         self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
 
-    def test_the_shim_saves_when_the_guard_cannot_be_read(self):
+    def test_without_a_readable_guard_only_a_recent_snapshot_is_kept(self):
+        """The daemon does not save then, so an old one could be from any time."""
         os.makedirs(config.SESSION_FILE + ".shutdown")
-        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
-            self.assertEqual(self.run_shutdown_once([client("foot")]), 1)
+        with (
+            mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+        ):
+            self.run_shutdown([client("code"), client("foot")])
+            self.run_shutdown([client("foot")])
+            self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+            old = time.time() - config.SHUTDOWN_GUARD_SECONDS - 1
+            os.utime(self.session, (old, old))
+            self.run_shutdown([client("foot")])
         self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
 
     def test_copy_matches_the_snapshot_exactly(self):
@@ -516,7 +510,7 @@ class HyprlandLines(ConfigFileCase):
 
     def test_the_shim_calls_a_command_that_exists(self):
         with open(os.path.join(config.SHIM_DIR, "omarchy-system")) as f:
-            self.assertIn(f'bin/omarchy-last-session" {cli.SHUTDOWN_ONCE_COMMAND}\n', f.read())
+            self.assertIn('bin/omarchy-last-session" shutdown\n', f.read())
 
     @unittest.skipUnless(shutil.which("lua"), "needs lua")
     def test_the_lines_do_nothing_once_the_plugin_is_gone(self):

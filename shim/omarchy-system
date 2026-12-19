@@ -45,7 +45,7 @@ esac
 
 if (($# == 2)) && [[ $2 == --save-first ]]; then
   # `shutdown` gives apps 10 seconds to quit. The rest is for a slow disk or compositor.
-  timeout --kill-after=2s 30s "$here/../bin/omarchy-last-session" shutdown-once
+  timeout --kill-after=2s 30s "$here/../bin/omarchy-last-session" shutdown
   run_omarchys_own "$1"
 fi
 

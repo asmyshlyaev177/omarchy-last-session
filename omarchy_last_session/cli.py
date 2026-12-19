@@ -51,8 +51,6 @@ POWER_ACTION = re.compile(r"omarchy-system[ -](logout|reboot|shutdown)")
 # Passed by Service.qml: the shell runs restore at every start, so only that run
 # is held to once per Hyprland session.
 LOGIN_OPTION = "--login"
-# What shim/omarchy-system runs.
-SHUTDOWN_ONCE_COMMAND = "shutdown-once"
 
 
 @contextmanager
@@ -98,15 +96,9 @@ def run_save() -> None:
 
 
 def run_shutdown() -> None:
-    with snapshot_lock():
-        save_shutdown_snapshot()
-    quit_apps()
-
-
-def run_shutdown_once() -> None:
-    """shutdown, unless a menu row has just run it. Its apps have quit by now, so a second
-    snapshot would replace the good one with a desktop that lacks their windows."""
-    # Looked up under the lock: the row may still be saving.
+    """One power action can run this twice, through a menu row and through shim/omarchy-system, and
+    a second press runs it again. The apps it quit are gone by then, so only the first one saves."""
+    # Looked up under the lock: the first one may still be saving.
     with snapshot_lock():
         if has_shutdown_snapshot():
             # From now on again: the old guard could lapse while the windows close.
@@ -117,12 +109,19 @@ def run_shutdown_once() -> None:
 
 
 def has_shutdown_snapshot() -> bool:
-    """A guard that cannot be read counts as none. It stops the daemon's saves as well, so the
-    snapshot may be old."""
     try:
         return shutdown_snapshot_is_guarded()
     except OSError as e:
         warn(f"could not tell whether the desktop is saved already: {e}")
+        # The daemon cannot tell either and has stopped saving, so a recent snapshot is a shutdown's.
+        # An old one is not worth keeping.
+        return is_recent(config.SESSION_FILE)
+
+
+def is_recent(path: str) -> bool:
+    try:
+        return 0 <= time.time() - os.stat(path).st_mtime < config.SHUTDOWN_GUARD_SECONDS
+    except OSError:
         return False
 
 
@@ -320,8 +319,6 @@ COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "hyprland": lambda _: run_hyprland(),
     # Not for people: what Hyprland starts for each window restore launches.
     launch.EXEC_COMMAND: run_exec,
-    # Nor this one, which the shim runs before Omarchy's own script.
-    SHUTDOWN_ONCE_COMMAND: lambda _: run_shutdown_once(),
 }
 
 

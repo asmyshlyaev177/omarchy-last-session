@@ -7,6 +7,16 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM = os.path.join(ROOT, "shim")
 ACTIONS = ("logout", "reboot", "firmware", "shutdown")
+# Runs the command like systemd does: only with the environment that the options name.
+SYSTEMD_RUN = """
+environment=()
+while [[ $1 == --* ]]; do
+  name=${1#--setenv=}
+  [[ $1 == --setenv=* ]] && environment+=("$name=${!name}")
+  shift
+done
+/usr/bin/env -i "${environment[@]}" "$@"
+"""
 
 
 class Shim(unittest.TestCase):
@@ -29,10 +39,7 @@ class Shim(unittest.TestCase):
             script = script.replace(before, after)
         self.shim = self.write_program("plugin/shim/omarchy-system", script)
         self.write_program("share/bin/omarchy-system", self.record("omarchy"))
-        # Stands in for systemd: it skips the options and runs the rest.
-        self.write_program(
-            "bin/systemd-run", self.record("systemd") + 'while [[ $1 == --* ]]; do shift; done\n"$@"\n'
-        )
+        self.write_program("bin/systemd-run", self.record("systemd") + SYSTEMD_RUN)
         self.write_program("bin/systemctl", "#!/bin/bash\necho inactive\n")
         self.write_program("bin/busctl", "#!/bin/bash\necho 's \"yes\"'\n")
         self.write_launcher("exit 0")
@@ -77,7 +84,7 @@ class Shim(unittest.TestCase):
     def test_it_saves_first_and_then_runs_omarchys_script(self):
         for action in ACTIONS:
             with self.subTest(action):
-                self.assertEqual(self.run_shim(action), ["plugin <shutdown-once>", f"omarchy <{action}>"])
+                self.assertEqual(self.run_shim(action), ["plugin <shutdown>", f"omarchy <{action}>"])
                 self.assertEqual(len(self.units), 1)
 
     def test_it_passes_everything_else_on_unchanged(self):
@@ -122,11 +129,16 @@ class Shim(unittest.TestCase):
     def test_without_hyprland_there_is_no_desktop_to_save(self):
         self.assertEqual(self.run_shim("reboot", HYPRLAND_INSTANCE_SIGNATURE=""), ["omarchy <reboot>"])
 
-    def test_the_unit_gets_the_directories_the_snapshot_depends_on_when_they_are_set(self):
-        self.run_shim("reboot")
+    def test_the_plugin_gets_the_environment_it_depends_on_through_the_unit(self):
+        """Without Hyprland's signature it can't find the windows, and without the directories it
+        would save somewhere else."""
+        self.write_launcher(f'echo "$HYPRLAND_INSTANCE_SIGNATURE $XDG_STATE_HOME $PATH" >>{self.folder}/log')
+        path = f"{self.folder}/bin:/usr/bin:/bin"
+        self.assertEqual(self.run_shim("reboot")[1], f"this-login  {path}")
         self.assertNotIn("XDG_STATE_HOME", self.units[0])
-        self.run_shim("reboot", XDG_STATE_HOME="/elsewhere")
-        self.assertIn("<--setenv=XDG_STATE_HOME>", self.units[0])
+        self.assertEqual(
+            self.run_shim("reboot", XDG_STATE_HOME="/elsewhere")[1], f"this-login /elsewhere {path}"
+        )
 
     def test_nothing_it_starts_finds_it_again(self):
         self.write_program(
