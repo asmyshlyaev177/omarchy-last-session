@@ -12,6 +12,9 @@ config   - open the config file in your editor; the daemon picks an edit up
 menu     - print the rows for ~/.config/omarchy/extensions/omarchy-menu.jsonc:
            the config file under Setup > Config, and Omarchy's own Logout,
            Reboot and Shutdown rows, each running shutdown first
+hyprland - print the lines for the end of ~/.config/hypr/hyprland.lua that run
+           shutdown first on every omarchy-system call, also from the reboot
+           Omarchy offers after an update
 
 Config lives in $XDG_CONFIG_HOME/omarchy/last-session.ini, written with every default
 and a comment on each the first time the plugin runs.
@@ -48,6 +51,8 @@ POWER_ACTION = re.compile(r"omarchy-system[ -](logout|reboot|shutdown)")
 # Passed by Service.qml: the shell runs restore at every start, so only that run
 # is held to once per Hyprland session.
 LOGIN_OPTION = "--login"
+# What shim/omarchy-system runs.
+SHUTDOWN_ONCE_COMMAND = "shutdown-once"
 
 
 @contextmanager
@@ -104,6 +109,24 @@ def run_shutdown() -> None:
             session.copy_session_to(config.LAST_SHUTDOWN_FILE)
         except OSError as e:
             warn(f"could not keep a copy: {e}")
+    quit_apps()
+
+
+def run_shutdown_once() -> None:
+    """shutdown, unless a menu row has just run it. Its apps have quit by now, so a second
+    snapshot would replace the good one with a desktop that lacks their windows."""
+    try:
+        is_saved = shutdown_snapshot_is_guarded()
+    except OSError as e:
+        warn(f"could not tell whether the desktop is saved already: {e}")
+        is_saved = False
+    if is_saved:
+        quit_apps()
+    else:
+        run_shutdown()
+
+
+def quit_apps() -> None:
     stubborn = session.quit_session_keeping_apps()
     if stubborn:
         print(f"{len(stubborn)} app(s) did not exit in time")
@@ -146,6 +169,27 @@ def run_menu() -> int:
         return 1
     print(render_menu_rows(tilde(config.PLUGIN_DIR), power_rows), end="")
     return 0
+
+
+def run_hyprland() -> None:
+    print(render_hyprland_lines(tilde(config.SHIM_DIR)), end="")
+
+
+def render_hyprland_lines(shim_dir: str) -> str:
+    """Lua for the user's Hyprland config. loadfile returns nil for a missing file, so the
+    lines do nothing once the plugin is removed."""
+    if shim_dir.startswith("~/"):
+        folder = f'os.getenv("HOME") .. {hypr.quote_lua(shim_dir[1:])}'
+    else:
+        folder = hypr.quote_lua(shim_dir)
+    return (
+        "-- omarchy-last-session: save before every logout, reboot and shutdown.\n"
+        "do\n"
+        f"  local shim = {folder}\n"
+        "  local put_first = loadfile(shim .. '/path.lua')\n"
+        "  if put_first then put_first(shim) end\n"
+        "end\n"
+    )
 
 
 def read_power_rows(path: str) -> dict[str, dict[str, object]]:
@@ -256,8 +300,11 @@ COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "daemon": lambda _: run_daemon(),
     "config": lambda _: run_config(),
     "menu": lambda _: run_menu(),
+    "hyprland": lambda _: run_hyprland(),
     # Not for people: what Hyprland starts for each window restore launches.
     launch.EXEC_COMMAND: run_exec,
+    # Nor this one, which the shim runs before Omarchy's own script.
+    SHUTDOWN_ONCE_COMMAND: lambda _: run_shutdown_once(),
 }
 
 
