@@ -111,10 +111,10 @@ def run_shutdown() -> None:
 def has_shutdown_snapshot() -> bool:
     try:
         return shutdown_snapshot_is_guarded()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         warn(f"could not tell whether the desktop is saved already: {e}")
-        # The daemon cannot tell either and has stopped saving, so a recent snapshot is a shutdown's.
-        # An old one is not worth keeping.
+        # The daemon cannot tell either and has stopped saving, so a recent snapshot is most likely
+        # from a shutdown just now, and an old one may be from any time.
         return is_recent(config.SESSION_FILE)
 
 

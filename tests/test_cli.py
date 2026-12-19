@@ -166,6 +166,18 @@ class Shutdown(StateDirCase):
             self.run_shutdown([client("foot")])
         self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
 
+    def test_a_damaged_guard_is_replaced_and_does_not_stop_the_shutdown(self):
+        guard = config.SESSION_FILE + ".shutdown"
+        with open(guard, "wb") as f:
+            f.write(b"\xff")
+        with (
+            mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+        ):
+            self.assertEqual(self.run_shutdown([client("foot")]), 0)
+            self.assertTrue(cli.shutdown_snapshot_is_guarded())
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+
     def test_copy_matches_the_snapshot_exactly(self):
         self.run_shutdown([client("code")])
         with open(self.session) as a, open(self.copy) as b:
