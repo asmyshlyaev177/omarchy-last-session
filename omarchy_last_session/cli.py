@@ -99,31 +99,48 @@ def run_save() -> None:
 
 def run_shutdown() -> None:
     with snapshot_lock():
-        print(f"saved {session.save_session()} windows")
-        # Without the guard the daemon may overwrite the snapshot, but the apps must still quit.
-        try:
-            set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
-        except OSError as e:
-            warn(f"could not hold off the daemon's saves: {e}")
-        try:
-            session.copy_session_to(config.LAST_SHUTDOWN_FILE)
-        except OSError as e:
-            warn(f"could not keep a copy: {e}")
+        save_shutdown_snapshot()
     quit_apps()
 
 
 def run_shutdown_once() -> None:
     """shutdown, unless a menu row has just run it. Its apps have quit by now, so a second
     snapshot would replace the good one with a desktop that lacks their windows."""
+    # Looked up under the lock: the row may still be saving.
+    with snapshot_lock():
+        if has_shutdown_snapshot():
+            # From now on again: the old guard could lapse while the windows close.
+            hold_off_daemon()
+        else:
+            save_shutdown_snapshot()
+    quit_apps()
+
+
+def has_shutdown_snapshot() -> bool:
+    """A guard that cannot be read counts as none. It stops the daemon's saves as well, so the
+    snapshot may be old."""
     try:
-        is_saved = shutdown_snapshot_is_guarded()
+        return shutdown_snapshot_is_guarded()
     except OSError as e:
         warn(f"could not tell whether the desktop is saved already: {e}")
-        is_saved = False
-    if is_saved:
-        quit_apps()
-    else:
-        run_shutdown()
+        return False
+
+
+def save_shutdown_snapshot() -> None:
+    print(f"saved {session.save_session()} windows")
+    hold_off_daemon()
+    try:
+        session.copy_session_to(config.LAST_SHUTDOWN_FILE)
+    except OSError as e:
+        warn(f"could not keep a copy: {e}")
+
+
+def hold_off_daemon() -> None:
+    # Without the guard the daemon may overwrite the snapshot, but the apps must still quit.
+    try:
+        set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+    except OSError as e:
+        warn(f"could not hold off the daemon's saves: {e}")
 
 
 def quit_apps() -> None:

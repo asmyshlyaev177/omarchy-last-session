@@ -132,6 +132,33 @@ class Shutdown(StateDirCase):
             self.assertEqual(self.run_shutdown_once([client("foot")]), 1)
         self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
 
+    def test_the_shim_waits_for_a_menu_row_that_is_still_saving(self):
+        """Deciding before it has the lock, it would save over the row's snapshot."""
+        holder = session.lock_private(config.SESSION_FILE + ".lock")
+
+        def finish_the_row():
+            time.sleep(0.3)
+            self.write_session([{"class": "code"}, {"class": "foot"}])
+            cli.set_shutdown_snapshot_guard("this-login")
+            os.close(holder)
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
+            row = threading.Thread(target=finish_the_row)
+            row.start()
+            self.run_shutdown_once([client("foot")])
+            row.join()
+        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+
+    def test_the_shim_protects_a_kept_snapshot_for_the_full_time_again(self):
+        guard = config.SESSION_FILE + ".shutdown"
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
+            self.run_shutdown([client("code"), client("foot")])
+            almost_over = time.time() - config.SHUTDOWN_GUARD_SECONDS + 30
+            os.utime(guard, (almost_over, almost_over))
+            self.run_shutdown_once([client("foot")])
+        self.assertGreater(os.stat(guard).st_mtime, almost_over + 60)
+        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+
     def test_the_shim_saves_again_after_the_last_logins_shutdown(self):
         with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "last-login"}):
             self.run_shutdown([client("code")])
