@@ -106,6 +106,78 @@ class Shutdown(StateDirCase):
                 cli.run_save()
                 self.assertFalse(cli.shutdown_snapshot_is_guarded())
 
+    def test_a_second_shutdown_keeps_the_snapshot_of_the_first(self):
+        """A menu row and the shim both run it for one reboot, and a second press runs it again, in
+        any order. The first one has made the browser and VS Code quit by then."""
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
+            self.run_shutdown([client("code"), client("foot")])
+            with mock.patch.object(session, "quit_session_keeping_apps", return_value=set()) as quit_apps:
+                with mock.patch.object(sys, "stdout", io.StringIO()):
+                    cli.run_shutdown()
+        quit_apps.assert_called_once()
+        for path in (self.session, self.copy):
+            self.assertEqual(sorted(w["class"] for w in self.read_session(path)), ["code", "foot"])
+
+    def test_a_shutdown_waits_for_one_that_is_still_saving(self):
+        """Deciding before it has the lock, it would save over the other's snapshot."""
+        holder = session.lock_private(config.SESSION_FILE + ".lock")
+
+        def finish_the_first():
+            time.sleep(0.3)
+            self.write_session([{"class": "code"}, {"class": "foot"}])
+            cli.set_shutdown_snapshot_guard("this-login")
+            os.close(holder)
+
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
+            first = threading.Thread(target=finish_the_first)
+            first.start()
+            self.run_shutdown([client("foot")])
+            first.join()
+        self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+
+    def test_a_kept_snapshot_is_protected_for_the_full_time_again(self):
+        guard = config.SESSION_FILE + ".shutdown"
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}):
+            self.run_shutdown([client("code"), client("foot")])
+            almost_over = time.time() - config.SHUTDOWN_GUARD_SECONDS + 30
+            os.utime(guard, (almost_over, almost_over))
+            self.run_shutdown([client("foot")])
+        self.assertGreater(os.stat(guard).st_mtime, almost_over + 60)
+
+    def test_a_shutdown_saves_again_after_the_last_logins(self):
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "last-login"}):
+            self.run_shutdown([client("code")])
+            os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "this-login"
+            self.run_shutdown([client("foot")])
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+
+    def test_without_a_readable_guard_only_a_recent_snapshot_is_kept(self):
+        """The daemon does not save then, so an old one could be from any time."""
+        os.makedirs(config.SESSION_FILE + ".shutdown")
+        with (
+            mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+        ):
+            self.run_shutdown([client("code"), client("foot")])
+            self.run_shutdown([client("foot")])
+            self.assertEqual(sorted(w["class"] for w in self.read_session()), ["code", "foot"])
+            old = time.time() - config.SHUTDOWN_GUARD_SECONDS - 1
+            os.utime(self.session, (old, old))
+            self.run_shutdown([client("foot")])
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+
+    def test_a_damaged_guard_is_replaced_and_does_not_stop_the_shutdown(self):
+        guard = config.SESSION_FILE + ".shutdown"
+        with open(guard, "wb") as f:
+            f.write(b"\xff")
+        with (
+            mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "this-login"}),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+        ):
+            self.assertEqual(self.run_shutdown([client("foot")]), 0)
+            self.assertTrue(cli.shutdown_snapshot_is_guarded())
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+
     def test_copy_matches_the_snapshot_exactly(self):
         self.run_shutdown([client("code")])
         with open(self.session) as a, open(self.copy) as b:
@@ -430,6 +502,35 @@ class MenuRows(ConfigFileCase):
         self.assertEqual(cli.tilde(os.path.expanduser("~")), "~")
         self.assertEqual(cli.tilde("/opt/x"), "/opt/x")
         self.assertEqual(cli.tilde(os.path.expanduser("~") + "2/x"), os.path.expanduser("~") + "2/x")
+
+
+class HyprlandLines(ConfigFileCase):
+    """`hyprland` prints what to paste into the Hyprland config, with the paths of its own copy."""
+
+    def test_home_is_looked_up_when_the_config_loads(self):
+        """Lua does not expand a tilde."""
+        lines = cli.render_hyprland_lines("~/plugins/x/shim")
+        self.assertIn("local shim = os.getenv(\"HOME\") .. '/plugins/x/shim'\n", lines)
+        self.assertIn("local shim = '/opt/x/shim'\n", cli.render_hyprland_lines("/opt/x/shim"))
+
+    def test_the_command_names_the_files_of_the_copy_it_runs_from(self):
+        with mock.patch.object(sys, "stdout", io.StringIO()) as out:
+            self.assertEqual(cli.main(["hyprland"]), 0)
+        self.assertEqual(out.getvalue(), cli.render_hyprland_lines(cli.tilde(config.SHIM_DIR)))
+        self.assertTrue(os.access(os.path.join(config.SHIM_DIR, "omarchy-system"), os.X_OK))
+        self.assertTrue(os.path.isfile(os.path.join(config.SHIM_DIR, "path.lua")))
+
+    def test_the_shim_calls_a_command_that_exists(self):
+        with open(os.path.join(config.SHIM_DIR, "omarchy-system")) as f:
+            self.assertIn('bin/omarchy-last-session" shutdown\n', f.read())
+
+    @unittest.skipUnless(shutil.which("lua"), "needs lua")
+    def test_the_lines_do_nothing_once_the_plugin_is_gone(self):
+        gone = os.path.join(self.config_dir.name, "gone")
+        done = subprocess.run(
+            ["lua", "-"], input=cli.render_hyprland_lines(gone), capture_output=True, text=True
+        )
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
 
 class Arguments(ConfigFileCase):

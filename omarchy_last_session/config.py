@@ -18,6 +18,8 @@ from omarchy_last_session import warn
 # The checkout: where the launcher, the manifest and this package live.
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(PLUGIN_DIR, "bin", "omarchy-last-session")
+# Holds the omarchy-system that goes in front of Omarchy's own on PATH.
+SHIM_DIR = os.path.join(PLUGIN_DIR, "shim")
 CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
 # INI rather than JSON so the file the plugin writes can carry its own comments.
 CONFIG_FILE = os.path.join(CONFIG_HOME, "omarchy", "last-session.ini")

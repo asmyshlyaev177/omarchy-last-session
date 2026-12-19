@@ -1,0 +1,79 @@
+#!/bin/bash
+# Stands in front of Omarchy's omarchy-system on PATH, so it runs wherever Omarchy calls that by name:
+# in its menu, and in the reboot it offers after an update. It saves the desktop, lets session-keeping
+# apps quit as a whole, and then runs Omarchy's own script.
+#
+# Nothing here may keep the user from rebooting: whatever fails or takes too long, Omarchy's script runs.
+
+shopt -s execfail
+
+UNIT=omarchy-last-session-shutdown.service
+named=${BASH_SOURCE[0]%/*}
+here=$(cd -- "$named" 2>/dev/null && pwd -P)
+
+run_omarchys_own() {
+  local script
+  for script in "${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-system" \
+    /usr/share/omarchy/bin/omarchy-system /usr/bin/omarchy-system; do
+    if [[ -x $script && ! $script -ef ${BASH_SOURCE[0]} ]]; then
+      exec "$script" "$@"
+    fi
+  done
+  echo "omarchy-last-session: Omarchy's own omarchy-system is missing" >&2
+  exit 127
+}
+
+# Without this folder on PATH, nothing started from here ends up in here again.
+path_without_this_folder() {
+  local rest=:$PATH: folder
+  for folder in "$named" "$here"; do
+    while [[ -n $folder && $rest == *":$folder:"* ]]; do
+      rest=${rest/":$folder:"/:}
+    done
+  done
+  rest=${rest#:}
+  printf '%s' "${rest%:}"
+}
+
+PATH=$(path_without_this_folder)
+export PATH
+
+case ${1-} in
+  logout | reboot | firmware | shutdown) ;;
+  *) run_omarchys_own "$@" ;;
+esac
+
+if (($# == 2)) && [[ $2 == --save-first ]]; then
+  # `shutdown` gives apps 10 seconds to quit. The rest is for a slow disk or compositor.
+  timeout --kill-after=2s 30s "$here/../bin/omarchy-last-session" shutdown
+  run_omarchys_own "$1"
+fi
+
+# Omarchy's script calls itself with a second argument. Without Hyprland, as over SSH, there is no
+# desktop to save.
+if (($# != 1)) || [[ -z $here || -z ${HYPRLAND_INSTANCE_SIGNATURE-} ]]; then
+  run_omarchys_own "$@"
+fi
+
+# Omarchy's script refuses this where the firmware can't do it. Ask the same before any app quits for nothing.
+if [[ $1 == firmware ]]; then
+  answer=$(busctl --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager CanRebootToFirmwareSetup 2>/dev/null)
+  [[ $answer == 's "yes"' ]] || run_omarchys_own "$@"
+fi
+
+environment=()
+for name in PATH HYPRLAND_INSTANCE_SIGNATURE OMARCHY_PATH XDG_CONFIG_HOME XDG_STATE_HOME; do
+  [[ -v $name ]] && environment+=("--setenv=$name")
+done
+
+# A unit of its own survives the terminal the update runs in, also when that is VS Code's, which quits.
+if systemd-run --user --collect --quiet --unit="$UNIT" --property=Type=exec --property=RuntimeMaxSec=45s \
+  "${environment[@]}" "$here/omarchy-system" "$1" --save-first; then
+  exit 0
+fi
+case $(systemctl --user show --property=ActiveState --value "$UNIT" 2>/dev/null) in
+  # Pressed twice: the first one is still at it, and goes on by itself.
+  active | activating) exit 0 ;;
+esac
+run_omarchys_own "$@"

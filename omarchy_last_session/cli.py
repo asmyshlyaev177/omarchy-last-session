@@ -12,6 +12,9 @@ config   - open the config file in your editor; the daemon picks an edit up
 menu     - print the rows for ~/.config/omarchy/extensions/omarchy-menu.jsonc:
            the config file under Setup > Config, and Omarchy's own Logout,
            Reboot and Shutdown rows, each running shutdown first
+hyprland - print the lines for the end of ~/.config/hypr/hyprland.lua that run
+           shutdown first on every omarchy-system call, also from the reboot
+           Omarchy offers after an update
 
 Config lives in $XDG_CONFIG_HOME/omarchy/last-session.ini, written with every default
 and a comment on each the first time the plugin runs.
@@ -93,17 +96,53 @@ def run_save() -> None:
 
 
 def run_shutdown() -> None:
+    """One power action can run this twice, through a menu row and through shim/omarchy-system, and
+    a second press runs it again. The apps it quit are gone by then, so only the first one saves."""
+    # Looked up under the lock: the first one may still be saving.
     with snapshot_lock():
-        print(f"saved {session.save_session()} windows")
-        # Without the guard the daemon may overwrite the snapshot, but the apps must still quit.
-        try:
-            set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
-        except OSError as e:
-            warn(f"could not hold off the daemon's saves: {e}")
-        try:
-            session.copy_session_to(config.LAST_SHUTDOWN_FILE)
-        except OSError as e:
-            warn(f"could not keep a copy: {e}")
+        if has_shutdown_snapshot():
+            # From now on again: the old guard could lapse while the windows close.
+            hold_off_daemon()
+        else:
+            save_shutdown_snapshot()
+    quit_apps()
+
+
+def has_shutdown_snapshot() -> bool:
+    try:
+        return shutdown_snapshot_is_guarded()
+    except (OSError, UnicodeDecodeError) as e:
+        warn(f"could not tell whether the desktop is saved already: {e}")
+        # The daemon cannot tell either and has stopped saving, so a recent snapshot is most likely
+        # from a shutdown just now, and an old one may be from any time.
+        return is_recent(config.SESSION_FILE)
+
+
+def is_recent(path: str) -> bool:
+    try:
+        return 0 <= time.time() - os.stat(path).st_mtime < config.SHUTDOWN_GUARD_SECONDS
+    except OSError:
+        return False
+
+
+def save_shutdown_snapshot() -> None:
+    print(f"saved {session.save_session()} windows")
+    hold_off_daemon()
+    try:
+        session.copy_session_to(config.LAST_SHUTDOWN_FILE)
+    except OSError as e:
+        warn(f"could not keep a copy: {e}")
+
+
+def hold_off_daemon() -> None:
+    # Without the guard the daemon may overwrite the snapshot, but the apps must still quit.
+    try:
+        set_shutdown_snapshot_guard(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""))
+    except OSError as e:
+        warn(f"could not hold off the daemon's saves: {e}")
+
+
+def quit_apps() -> None:
     stubborn = session.quit_session_keeping_apps()
     if stubborn:
         print(f"{len(stubborn)} app(s) did not exit in time")
@@ -146,6 +185,27 @@ def run_menu() -> int:
         return 1
     print(render_menu_rows(tilde(config.PLUGIN_DIR), power_rows), end="")
     return 0
+
+
+def run_hyprland() -> None:
+    print(render_hyprland_lines(tilde(config.SHIM_DIR)), end="")
+
+
+def render_hyprland_lines(shim_dir: str) -> str:
+    """Lua for the user's Hyprland config. loadfile returns nil for a missing file, so the
+    lines do nothing once the plugin is removed."""
+    if shim_dir.startswith("~/"):
+        folder = f'os.getenv("HOME") .. {hypr.quote_lua(shim_dir[1:])}'
+    else:
+        folder = hypr.quote_lua(shim_dir)
+    return (
+        "-- omarchy-last-session: save before every logout, reboot and shutdown.\n"
+        "do\n"
+        f"  local shim = {folder}\n"
+        "  local put_first = loadfile(shim .. '/path.lua')\n"
+        "  if put_first then put_first(shim) end\n"
+        "end\n"
+    )
 
 
 def read_power_rows(path: str) -> dict[str, dict[str, object]]:
@@ -256,6 +316,7 @@ COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "daemon": lambda _: run_daemon(),
     "config": lambda _: run_config(),
     "menu": lambda _: run_menu(),
+    "hyprland": lambda _: run_hyprland(),
     # Not for people: what Hyprland starts for each window restore launches.
     launch.EXEC_COMMAND: run_exec,
 }
