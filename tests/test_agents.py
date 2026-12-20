@@ -1,3 +1,5 @@
+import json
+import os
 import shlex
 import tempfile
 import unittest
@@ -72,9 +74,105 @@ class AgentResume(unittest.TestCase):
             ],
         )
 
-    def test_harness_without_omarchy_resume_support_keeps_original_command(self):
+    def test_grok_without_a_known_session_keeps_original_command(self):
         command = self.terminal("grok")
         self.assertEqual(agents.resume_command(command), command)
+
+    def test_grok_resumes_its_live_session_and_keeps_its_account(self):
+        command = self.terminal(
+            "env",
+            "-u",
+            "GROK_HOME",
+            "OMARCHY_AGENT_GROK_HOME=",
+            "grok",
+            "--permission-mode",
+            "bypassPermissions",
+            "--",
+            "initial",
+        )
+        with mock.patch.object(agents, "live_session", return_value=GROK_ID):
+            saved = agents.resume_command(command, pid=42)
+        original = shlex.split(command)
+        self.assertEqual(shlex.split(saved), original[:-2] + ["--resume", GROK_ID])
+        # Restore passes the saved command through again, without a pid.
+        self.assertEqual(agents.resume_command(saved), saved)
+
+    def test_grok_replaces_an_older_session_choice(self):
+        command = self.terminal("grok", "--permission-mode", "bypassPermissions", "--resume", "old-id", "-c")
+        with mock.patch.object(agents, "live_session", return_value=GROK_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(
+            shlex.split(saved)[-5:], ["grok", "--permission-mode", "bypassPermissions", "--resume", GROK_ID]
+        )
+
+    def test_copilot_resumes_with_an_attached_value(self):
+        command = self.terminal("copilot", "--allow-all", "--interactive", "seed prompt")
+        with mock.patch.object(agents, "live_session", return_value=COPILOT_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(shlex.split(saved)[-3:], ["copilot", "--allow-all", f"--resume={COPILOT_ID}"])
+        self.assertEqual(agents.resume_command(saved), saved)
+
+    def test_local_model_pi_reopens_through_the_launcher_that_starts_the_model(self):
+        command = self.terminal(
+            "pi",
+            "--extension",
+            "/overlays/pi-model.ts",
+            "--provider",
+            "omarchy-local",
+            "--model",
+            "model-recipe",
+        )
+        with mock.patch.object(agents, "live_session", return_value=PI_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(
+            shlex.split(saved)[-6:],
+            ["omarchy-agent", "--inline", "--local-model", "model-recipe", "--session", PI_ID],
+        )
+        self.assertEqual(agents.resume_command(saved), saved)
+        with mock.patch.object(agents, "live_session", return_value=None):
+            self.assertEqual(
+                shlex.split(agents.resume_command(command, pid=42))[-4:],
+                ["omarchy-agent", "--inline", "--local-model", "model-recipe"],
+            )
+
+    def test_pi_on_another_provider_keeps_its_model_options(self):
+        command = self.terminal(
+            "pi", "--extension", "/x.ts", "--provider", "omarchy-host", "--model", "m", "prompt"
+        )
+        with mock.patch.object(agents, "live_session", return_value=PI_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(
+            shlex.split(saved)[-9:],
+            ["pi", "--extension", "/x.ts", "--provider", "omarchy-host", "--model", "m", "--session", PI_ID],
+        )
+
+    def test_live_claude_session_is_recorded_for_a_fresh_window(self):
+        command = self.terminal(
+            "env",
+            "-u",
+            "CLAUDE_CONFIG_DIR",
+            "OMARCHY_AGENT_CLAUDE_HOME=",
+            "claude",
+            "--permission-mode",
+            "auto",
+        )
+        with mock.patch.object(agents, "live_session", return_value=CLAUDE_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(
+            shlex.split(saved)[-7:],
+            ["omarchy-agent", "--inline", "--agent", "claude", "--session", CLAUDE_ID, "--account-home="],
+        )
+
+    def test_a_restored_window_saves_the_session_it_moved_to(self):
+        command = self.terminal("omarchy-agent", "--inline", "--agent", "claude", "--session", "old-id")
+        with mock.patch.object(agents, "live_session", return_value=CLAUDE_ID):
+            saved = agents.resume_command(command, pid=42)
+        self.assertEqual(
+            shlex.split(saved)[-6:],
+            ["omarchy-agent", "--inline", "--agent", "claude", "--session", CLAUDE_ID],
+        )
+        with mock.patch.object(agents, "live_session", return_value=None):
+            self.assertEqual(agents.resume_command(command, pid=42), command)
 
     def test_codex_writer_lock_is_used_only_when_the_thread_is_unambiguous(self):
         thread = "12345678-1234-7123-8123-123456789abc"
@@ -132,3 +230,228 @@ class AgentResume(unittest.TestCase):
             shlex.split(agents.resume_command(command))[-4:],
             ["omarchy-agent", "--inline", "--agent", "opencode"],
         )
+
+
+GROK_ID = "11111111-1111-7111-8111-111111111111"
+COPILOT_ID = "55555555-5555-4555-8555-555555555555"
+PI_ID = "22222222-2222-7222-8222-222222222222"
+CLAUDE_ID = "33333333-3333-4333-8333-333333333333"
+AGY_ID = "44444444-4444-4444-8444-444444444444"
+
+
+class LiveSessions(unittest.TestCase):
+    """The session each harness has open, read from /proc and its own state files."""
+
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.proc = Path(self.root.name) / "proc"
+        self.home = Path(self.root.name) / "home"
+        for patch in (
+            mock.patch.object(agents.proc, "PROC_ROOT", str(self.proc)),
+            mock.patch.object(agents.proc, "is_host_process", return_value=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0):
+        directory = self.proc / str(pid)
+        (directory / "fd").mkdir(parents=True)
+        (directory / "comm").write_text(comm + "\n")
+        (directory / "environ").write_bytes(
+            b"\0".join(f"{k}={v}".encode() for k, v in (environ or {}).items())
+        )
+        (directory / "task" / str(pid)).mkdir(parents=True)
+        (directory / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
+        (directory / "stat").write_text(f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {started_ticks} 0\n")
+        if cwd:
+            (directory / "cwd").symlink_to(cwd)
+        for number, target in enumerate(fds, 3):
+            (directory / "fd" / str(number)).symlink_to(target)
+
+    def test_claude_reads_its_process_record(self):
+        claude_home = self.home / ".claude"
+        (claude_home / "sessions").mkdir(parents=True)
+        (claude_home / "sessions" / "11.json").write_text(json.dumps({"pid": 11, "sessionId": CLAUDE_ID}))
+        self.process(10, "foot", children=[11])
+        self.process(11, "claude", environ={"CLAUDE_CONFIG_DIR": str(claude_home)})
+        self.assertEqual(agents.live_session("claude", 10), CLAUDE_ID)
+        (claude_home / "sessions" / "11.json").write_text(json.dumps({"pid": 99, "sessionId": CLAUDE_ID}))
+        self.assertIsNone(agents.live_session("claude", 10))
+
+    def test_agy_reads_its_presence_lock(self):
+        self.process(10, "foot", children=[11])
+        self.process(11, "agy", fds=[f"/h/.gemini/antigravity-cli/presence/{AGY_ID}.lock", "/h/log/cli.log"])
+        self.assertEqual(agents.live_session("agy", 10), AGY_ID)
+
+    def test_grok_reads_the_event_log_under_its_own_home(self):
+        grok_home = self.home / ".grok"
+        events = f"{grok_home}/sessions/%2Fwork/{GROK_ID}/events.jsonl"
+        self.process(10, "foot", children=[11])
+        self.process(11, "grok", fds=[events], environ={"GROK_HOME": str(grok_home)})
+        self.assertEqual(agents.live_session("grok", 10), GROK_ID)
+        with mock.patch.dict(agents.os.environ, {"HOME": str(self.home / "other")}):
+            self.process(20, "foot", children=[21])
+            self.process(21, "grok", fds=[events])
+            self.assertIsNone(agents.live_session("grok", 20))
+
+    def test_copilot_reads_the_hold_of_its_own_process(self):
+        # Copilot's process names itself MainThread, so no comm is relied on.
+        self.process(10, "foot", children=[11])
+        self.process(11, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.11.hold"])
+        self.assertEqual(agents.live_session("copilot", 10), COPILOT_ID)
+        self.process(20, "foot", children=[21])
+        self.process(21, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.99.hold"])
+        self.assertIsNone(agents.live_session("copilot", 20))
+
+    def test_two_sessions_under_one_terminal_are_ambiguous(self):
+        self.process(10, "foot", children=[11, 12])
+        self.process(11, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"])
+        self.process(12, "agy", fds=[f"/a/antigravity-cli/presence/{CLAUDE_ID}.lock"])
+        self.assertIsNone(agents.live_session("agy", 10))
+
+    def test_pi_picks_the_session_file_it_created(self):
+        cwd = Path(self.root.name) / "work" / "project"
+        cwd.mkdir(parents=True)
+        sessions = self.home / "agent" / "sessions" / ("--" + str(cwd).strip("/").replace("/", "-") + "--")
+        sessions.mkdir(parents=True)
+        (self.proc).mkdir(parents=True, exist_ok=True)
+        (self.proc / "stat").write_text("cpu 0\nbtime 1000000000\n")
+        older = sessions / f"2001-09-09T01-40-00-000Z_{CLAUDE_ID}.jsonl"
+        own = sessions / f"2001-09-09T01-46-45-000Z_{PI_ID}.jsonl"
+        for path in (older, own):
+            path.touch()
+        os.utime(older, (1000000300, 1000000300))
+        os.utime(own, (1000000500, 1000000500))
+        self.process(10, "foot", children=[11])
+        # Started 405 s after boot, at 2001-09-09T01:46:45Z.
+        self.process(
+            11,
+            "pi",
+            environ={"PI_CODING_AGENT_DIR": str(self.home / "agent")},
+            cwd=str(cwd),
+            started_ticks=405 * os.sysconf("SC_CLK_TCK"),
+        )
+        self.assertEqual(agents.live_session("pi", 10), PI_ID)
+        own.unlink()
+        # A file older than the process is never its session.
+        self.assertIsNone(agents.live_session("pi", 10))
+
+    def test_codex_falls_back_to_the_one_rollout_it_has_open(self):
+        codex_home = self.home / ".codex"
+        rollout = f"{codex_home}/sessions/2026/12/19/rollout-2026-12-19T18-39-29-{GROK_ID}.jsonl"
+        self.process(10, "foot", children=[11])
+        self.process(11, "codex", fds=[rollout], environ={"CODEX_HOME": str(codex_home)})
+        self.assertEqual(agents.codex_thread(10), GROK_ID)
+
+    def test_codex_leaves_out_its_subagent_threads(self):
+        codex_home = self.home / ".codex"
+        day = codex_home / "sessions" / "2026" / "12" / "20"
+        day.mkdir(parents=True)
+        main = day / f"rollout-2026-12-19T18-39-29-{GROK_ID}.jsonl"
+        guardian = day / f"rollout-2026-12-20T14-48-33-{PI_ID}.jsonl"
+        main.write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": GROK_ID, "source": "cli"}}) + "\n"
+        )
+        guardian.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {
+                        "id": PI_ID,
+                        "parent_thread_id": GROK_ID,
+                        "source": {"subagent": {"other": "guardian"}},
+                    },
+                }
+            )
+            + "\n"
+        )
+        locks = codex_home / "thread-writer-locks"
+        self.process(10, "foot", children=[11])
+        self.process(
+            11,
+            "codex",
+            fds=[str(main), str(guardian), f"{locks}/{GROK_ID}.lock", f"{locks}/{PI_ID}.lock"],
+            environ={"CODEX_HOME": str(codex_home)},
+        )
+        self.assertEqual(agents.codex_thread(10), GROK_ID)
+
+    def pi_setup(self, pid, started_seconds):
+        cwd = Path(self.root.name) / "work"
+        cwd.mkdir(exist_ok=True)
+        folder = self.home / "agent" / "sessions" / ("--" + str(cwd).strip("/").replace("/", "-") + "--")
+        folder.mkdir(parents=True, exist_ok=True)
+        (self.proc).mkdir(parents=True, exist_ok=True)
+        (self.proc / "stat").write_text("cpu 0\nbtime 1000000000\n")
+        self.process(
+            pid,
+            "pi",
+            environ={"PI_CODING_AGENT_DIR": str(self.home / "agent")},
+            cwd=str(cwd),
+            started_ticks=started_seconds * os.sysconf("SC_CLK_TCK"),
+        )
+        return folder
+
+    def record(self, pid, session, when):
+        runtime = Path(self.root.name) / "run"
+        records = runtime / "omarchy-last-session" / "pi"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / str(pid)).write_text(session)
+        os.utime(records / str(pid), (when, when))
+        return runtime
+
+    def test_pi_record_tells_apart_two_windows_started_together(self):
+        # Two pi processes in one directory in the same second, each with a session file
+        # created then: timing alone cannot pair them, the extension's record can.
+        folder = self.pi_setup(11, 405)
+        self.pi_setup(12, 405)
+        for session in (PI_ID, CLAUDE_ID):
+            path = folder / f"2001-09-09T01-46-46-000Z_{session}.jsonl"
+            path.touch()
+            os.utime(path, (1000000500, 1000000500))
+        self.process(10, "foot", children=[11])
+        runtime = self.record(11, CLAUDE_ID, 1000000406)
+        with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": str(runtime)}):
+            self.assertEqual(agents.live_session("pi", 10), CLAUDE_ID)
+            # A recorded session with nothing sent yet has no file: open fresh, do not guess.
+            self.record(11, GROK_ID, 1000000406)
+            self.assertIsNone(agents.live_session("pi", 10))
+            # A record older than the process is an earlier process's with the same pid.
+            self.record(11, CLAUDE_ID, 1000000100)
+            self.assertIsNone(agents.read_pi_record(11))
+        with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": str(Path(self.root.name) / "none")}):
+            self.assertIsNone(agents.live_session("pi", 10))
+
+
+class PiExtension(unittest.TestCase):
+    def test_links_once_and_never_replaces_a_file_of_its_own(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extensions = Path(directory) / "extensions"
+            with mock.patch.dict(agents.os.environ, {"PI_CODING_AGENT_DIR": directory}):
+                agents.install_pi_extension()
+                self.assertFalse(extensions.exists())
+                extensions.mkdir()
+                agents.install_pi_extension()
+                link = extensions / agents.PI_EXTENSION_NAME
+                self.assertTrue(link.is_symlink())
+                self.assertTrue(link.resolve().name == "pi-session.ts" and link.resolve().is_file())
+                agents.install_pi_extension()
+                # A link to another copy of the plugin's extension moves here.
+                other = Path(directory) / "old" / "pi-session.ts"
+                other.parent.mkdir()
+                other.write_text("// older copy")
+                link.unlink()
+                link.symlink_to(other)
+                agents.install_pi_extension()
+                self.assertNotEqual(link.resolve(), other)
+                # Someone else's link and the user's own file are left alone.
+                theirs = Path(directory) / "theirs.ts"
+                theirs.write_text("// another extension")
+                link.unlink()
+                link.symlink_to(theirs)
+                agents.install_pi_extension()
+                self.assertEqual(link.resolve(), theirs)
+                link.unlink()
+                link.write_text("// the user's own")
+                agents.install_pi_extension()
+                self.assertEqual(link.read_text(), "// the user's own")

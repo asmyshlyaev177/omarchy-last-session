@@ -35,7 +35,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import cast
 
-from omarchy_last_session import config, hypr, log, restore, session, warn
+from omarchy_last_session import agents, config, hypr, log, restore, session, warn
 from omarchy_last_session.restore import launch
 
 # Omarchy's own: opens the user's editor and shows a toast, as the Config menu entries do.
@@ -158,6 +158,7 @@ def run_restore(options: list[str]) -> int | None:
 
 
 def run_daemon() -> None:
+    agents.install_pi_extension()
     time.sleep(config.DAEMON_INITIAL_DELAY)
     scheduler = session.SaveScheduler()
     events = hypr.open_event_stream()
