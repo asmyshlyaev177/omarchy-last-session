@@ -68,6 +68,9 @@ class Shim(unittest.TestCase):
         self.done = subprocess.run(
             ["bash", "-c", 'omarchy-system "$@"', "bash", *arguments],
             env=env,
+            # With a socket there, bash takes itself for a remote login and reads ~/.bashrc, where Omarchy
+            # sets OMARCHY_PATH: the copy under test then ran Omarchy's real script, logging out for real.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,
