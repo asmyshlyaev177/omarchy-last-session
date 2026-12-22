@@ -1,5 +1,6 @@
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -233,6 +234,40 @@ class IsHostProcess(FakeProc):
     def test_no_new_privs_is_not_even_when_the_compositor_runs_under_it(self):
         """Landlock rules do not show in /proc at all."""
         self.assertFalse(self.check({"NoNewPrivs": 1}, {"NoNewPrivs": 1}))
+
+    def restarted(self, asar="app.asar", **theirs):
+        shutil.rmtree(os.path.join(self.root.name, str(self.THEIRS)), ignore_errors=True)
+        self.make(self.OWN)
+        self.make(self.THEIRS, **{"NoNewPrivs": 1, **theirs})
+        program = os.path.join(self.root.name, "lib", "t3code")
+        os.makedirs(os.path.join(program, "resources"), exist_ok=True)
+        if asar:
+            self.write("lib/t3code/resources", asar, "")
+        os.symlink(os.path.join(program, "t3code"), os.path.join(self.root.name, str(self.THEIRS), "exe"))
+        return proc.is_restarted_electron(self.THEIRS)
+
+    def test_an_electron_app_with_only_no_new_privs_restarted_itself(self):
+        self.assertTrue(self.restarted())
+        self.assertFalse(proc.is_host_process(self.THEIRS))
+
+    def test_an_app_on_a_shared_electron_restarted_itself_too(self):
+        self.assertTrue(self.restarted(asar="default_app.asar"))
+
+    def test_another_program_with_no_new_privs_did_not(self):
+        self.assertFalse(self.restarted(asar=None))
+
+    def test_an_electron_app_confined_in_any_other_way_did_not(self):
+        for name, theirs in {
+            "seccomp": {"Seccomp": 2},
+            "groups": {"Groups": "1000 "},
+            "mount namespace": {"own_namespaces": ("user",)},
+            "label": {"labels": {"attr/current": "notes (enforce)"}},
+        }.items():
+            with self.subTest(name):
+                self.assertFalse(self.restarted(**theirs))
+
+    def test_an_electron_app_without_the_flag_did_not(self):
+        self.assertFalse(self.restarted(NoNewPrivs=0))
 
     def test_a_status_that_does_not_say_whether_a_filter_runs_is_not(self):
         self.write_status_without("NoNewPrivs", "Seccomp")

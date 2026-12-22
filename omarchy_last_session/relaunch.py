@@ -41,7 +41,11 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     # A sandboxed process writes its own command line and picks its own class:
     # replayed on the host, either would run code outside the sandbox.
     if not proc.is_host_process(pid):
-        return sandbox.build_sandbox_command(pid)
+        cmd = sandbox.build_sandbox_command(pid)
+        if cmd is None and proc.is_restarted_electron(pid):
+            # Only what the app menu would start, with nothing from the process's command line.
+            cmd = find_desktop_command(cls)
+        return cmd
     launcher = find_launcher(cls)
     if launcher:
         return shlex.quote(launcher)
@@ -197,15 +201,19 @@ def normalize_class(cls: str) -> str:
 def find_desktop_command(cls: str) -> str | None:
     """Exec line of the .desktop entry for a window class, or None. An entry
     named after the class beats one that merely runs a program of that name:
-    every game shortcut Steam writes runs steam, with the game's URL."""
+    every game shortcut Steam writes runs steam, with the game's URL. One the menu
+    hides comes after one it shows: an app may register a hidden entry of its own
+    for its links, which skips the flags its package starts it with."""
     wanted = normalize_class(cls)
-    by_program = None
+    hidden = by_program = None
     for path, entry in iter_desktop_entries():
         if wanted in get_desktop_entry_names(path, entry):
-            return entry["exec"]
-        if by_program is None and wanted == get_desktop_entry_program(entry):
+            if entry.get("nodisplay", "").lower() != "true":
+                return entry["exec"]
+            hidden = hidden or entry["exec"]
+        elif by_program is None and wanted == get_desktop_entry_program(entry):
             by_program = entry["exec"]
-    return by_program
+    return hidden or by_program
 
 
 def iter_desktop_entries() -> Iterator[tuple[str, dict[str, str]]]:

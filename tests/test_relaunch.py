@@ -138,6 +138,17 @@ class DesktopLookup(DesktopDirCase):
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertEqual(relaunch.find_desktop_command("steam"), "/usr/bin/steam")
 
+    def test_an_entry_the_menu_shows_beats_a_hidden_one(self):
+        """T3 Code writes a hidden entry for its links, without the Wayland flag its package adds."""
+        self.write_desktop(
+            "com.t3tools.T3Code.desktop", "[Desktop Entry]\nExec=/usr/lib/t3code/t3code %U\nNoDisplay=true\n"
+        )
+        self.assertEqual(relaunch.find_desktop_command("com.t3tools.T3Code"), "/usr/lib/t3code/t3code")
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        self.assertEqual(relaunch.find_desktop_command("com.t3tools.T3Code"), "t3code")
+
 
 class RelaunchCommand(DesktopDirCase):
     """The end-to-end save path, with /proc and the desktop dirs faked."""
@@ -321,6 +332,26 @@ class SandboxedWindows(DesktopDirCase):
         """Even when a .desktop entry matches the class it claims."""
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertIsNone(self.relaunch("steam", ["/usr/bin/steam"]))
+
+    def test_an_electron_app_that_restarted_itself_comes_back_through_its_desktop_entry(self):
+        """T3 Code did, on a changed network setting, and was missing after the next reboot."""
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
+            cmd = self.relaunch("com.t3tools.T3Code", ["/usr/lib/t3code/t3code", "--anything", "of-its-own"])
+        self.assertEqual(cmd, "t3code")
+
+    def test_an_electron_app_that_restarted_itself_without_a_desktop_entry_is_dropped(self):
+        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
+            self.assertIsNone(self.relaunch("com.t3tools.T3Code", ["/usr/lib/t3code/t3code"]))
+
+    def test_a_restarted_app_with_a_flatpak_record_comes_back_through_flatpak(self):
+        write_flatpak_instance(self.runtime.name)
+        self.write_desktop("org.gnome.TextEditor.desktop", "[Desktop Entry]\nExec=gnome-text-editor\n")
+        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
+            cmd = self.relaunch("org.gnome.TextEditor", ["gnome-text-editor"])
+        self.assertEqual(cmd, "flatpak run --branch=stable --arch=x86_64 org.gnome.TextEditor")
 
     def test_a_flatpak_window_with_a_bad_app_id_is_dropped(self):
         info = "[Application]\nname=org.gnome.TextEditor;sh\n\n[Instance]\nbranch=stable\narch=x86_64\n"

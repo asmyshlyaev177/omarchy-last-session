@@ -194,6 +194,16 @@ def is_unconfined_by_flags(status: dict[str, str]) -> bool:
     return all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
 
 
+def is_electron(pid: int) -> bool:
+    """Whether the program pid runs is Electron, bundled with its app or shared: the kernel names
+    the program, and Electron keeps its app, or the default one, as an .asar in resources beside it."""
+    try:
+        program = os.readlink(f"{PROC_ROOT}/{pid}/exe")
+    except OSError:
+        return False
+    return bool(glob.glob(os.path.join(glob.escape(os.path.dirname(program)), "resources", "*.asar")))
+
+
 def get_credentials(status: dict[str, str]) -> tuple[str | None, ...] | None:
     """None when status lacks one, which then matches nothing."""
     credentials = tuple(status.get(field) for field in CREDENTIALS)
@@ -216,11 +226,27 @@ def read_lsm_label(pid: int, name: str) -> str | None:
 def is_host_process(pid: int) -> bool:
     """Whether pid runs with the compositor's credentials and namespaces, under no confinement the
     compositor lacks: the only processes whose command line the compositor may start again."""
+    status = read_status(pid)
+    return status is not None and is_unconfined_by_flags(status) and is_like_compositor(pid, status)
+
+
+def is_restarted_electron(pid: int) -> bool:
+    """An Electron app that restarted itself, after an update or a changed setting: app.relaunch()
+    starts the new process with no_new_privs, and it is a host process in every other way. The flag
+    can hide a Landlock policy as well, so this does not vouch for the command line."""
+    status = read_status(pid)
+    if status is None or status.get("NoNewPrivs") != "1" or status.get("Seccomp") != "0":
+        return False
+    return is_like_compositor(pid, status) and is_electron(pid)
+
+
+def is_like_compositor(pid: int, status: dict[str, str]) -> bool:
+    """The compositor's credentials, LSM labels and namespaces."""
     compositor = hypr.read_compositor_pid()
     if compositor is None:
         return False
-    status, reference = read_status(pid), read_status(compositor)
-    if status is None or reference is None or not is_unconfined_by_flags(status):
+    reference = read_status(compositor)
+    if reference is None:
         return False
     credentials = get_credentials(status)
     if credentials is None or credentials != get_credentials(reference):
