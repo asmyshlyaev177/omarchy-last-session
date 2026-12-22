@@ -11,7 +11,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Mapping
-from typing import Any, Literal, NamedTuple, TypedDict, Union, overload
+from typing import Any, Literal, NamedTuple, TypedDict, Union, cast, overload
 
 from omarchy_last_session import config, warn
 
@@ -104,6 +104,15 @@ def query(cmd: Literal["activewindow"]) -> Client: ...
 def query(cmd: str) -> Any:
     """One `hyprctl -j` request, decoded."""
     return json.loads(_request("-j", cmd))
+
+
+def read_option(name: str) -> dict[str, object]:
+    """`hyprctl getoption`; empty for one this Hyprland does not have."""
+    try:
+        option: object = json.loads(_request("-j", f"getoption {name}"))
+    except ValueError:
+        return {}
+    return cast("dict[str, object]", option) if isinstance(option, dict) else {}
 
 
 def dispatch(lua: str) -> bool:

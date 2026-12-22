@@ -26,6 +26,16 @@ class RestoreSweep(RestoreHarness):
         emitted = self.run_restore([{}, landed], sweep_timeout=5)
         self.assertEqual([e for e in emitted if "address:0xaa" in e], [])
 
+    def test_an_apps_real_window_takes_the_place_of_the_splash_it_replaced(self):
+        self.write_session([saved_window("gimp", ws=4), saved_window("slow", ws=4)])
+        splash = {"0xa": {"class": "gimp", "workspace": {"id": 4}, "at": [0, 0], "floating": False}}
+        real = {"0xb": {"class": "gimp", "workspace": {"id": 1}, "at": [0, 0], "floating": False}}
+        slow = {"0xc": {"class": "slow", "workspace": {"id": 4}, "at": [0, 0], "floating": False}}
+        emitted = self.run_restore([{}, splash, {**real, **slow}], sweep_timeout=5)
+        self.assertTrue(
+            any("window.move" in e and "'4'" in e and "address:0xb" in e for e in emitted), emitted
+        )
+
     def test_window_present_before_restore_is_not_touched(self):
         self.write_session([saved_window("brave-browser", ws=4)])
         already = {

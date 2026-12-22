@@ -222,8 +222,6 @@ class Daemon(ConfigFileCase):
             mock.patch.object(time, "sleep"),
             mock.patch.object(time, "monotonic", side_effect=itertools.count(1000, 5)),
             mock.patch.object(hypr, "open_event_stream", return_value="stream"),
-            # Never link into the real pi setup of whoever runs the tests.
-            mock.patch.object(cli.agents, "install_pi_extension") as linked,
             mock.patch.object(hypr, "wait_for_placement_change", side_effect=wait),
             mock.patch.object(hypr, "get_layout", side_effect=layouts),
             mock.patch.object(session, "save_session", side_effect=save or itertools.count(1)) as saved,
@@ -231,7 +229,6 @@ class Daemon(ConfigFileCase):
             mock.patch.object(sys, "stderr", io.StringIO()) as err,
         ):
             cli.run_daemon()
-        linked.assert_called_once_with()
         self.logged = out.getvalue()
         return saved.call_count, waits, err.getvalue()
 

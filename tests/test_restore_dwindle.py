@@ -1,0 +1,170 @@
+"""Splitting a Dwindle workspace again from the saved rectangles."""
+
+import io
+import unittest
+from unittest import mock
+
+from omarchy_last_session import hypr
+from omarchy_last_session.restore import dwindle
+from tests.helpers import client, saved_window
+
+WORKSPACE = {"id": 5, "name": "5"}
+# Eight unrelated apps as they were on the desktop this went wrong on (2026-12-22).
+DESKTOP = {
+    "claude": (12, 38, 781, 950),
+    "codex": (807, 38, 381, 230),
+    "agy": (807, 282, 381, 224),
+    "shell": (807, 520, 381, 225),
+    "hey": (807, 759, 381, 229),
+    "copilot": (1202, 38, 386, 230),
+    "grok": (1202, 282, 386, 224),
+    "basecamp": (1202, 520, 386, 468),
+}
+
+
+def boxes(places):
+    return {name: (x, y, x + w, y + h) for name, (x, y, w, h) in places.items()}
+
+
+class BuildTree(unittest.TestCase):
+    def test_every_tile_of_a_real_desktop_has_its_split(self):
+        tree = dwindle.build_tree(boxes(DESKTOP), 2)
+        self.assertEqual(sorted(dwindle.list_tiles(tree)), sorted(DESKTOP))
+        self.assertEqual((tree.axis, tree.first), (0, "claude"))
+        self.assertAlmostEqual(tree.ratio, 1, places=1)
+        self.assertEqual(tree.second.axis, 0)
+        self.assertEqual(set(dwindle.list_tiles(tree.second.first)), {"codex", "agy", "shell", "hey"})
+
+    def test_a_split_keeps_its_ratio(self):
+        tree = dwindle.build_tree({"a": (2, 2, 298, 98), "b": (302, 2, 398, 98)}, 2)
+        self.assertEqual(tree, dwindle.Split(0, 1.5, "a", "b"))
+
+    def test_ends_that_only_nearly_line_up_are_not_the_split(self):
+        """Read as one, the columns lost their own heights."""
+        tree = dwindle.build_tree(
+            {
+                "a": (0, 0, 100, 50),
+                "b": (0, 60, 100, 200),
+                "c": (110, 0, 200, 56),
+                "d": (110, 66, 200, 200),
+            }
+        )
+        self.assertEqual((tree.axis, dwindle.list_tiles(tree)), (0, ["a", "b", "c", "d"]))
+
+    def test_tabs_of_a_group_are_one_tile(self):
+        self.assertEqual(dwindle.build_tree({"tab": (0, 0, 9, 9), "other tab": (0, 0, 9, 9)}), "tab")
+
+    def test_tiles_around_a_middle_one_have_no_split(self):
+        """No Dwindle layout looks like this pinwheel."""
+        pinwheel = {
+            "a": (0, 0, 200, 100),
+            "b": (200, 0, 300, 200),
+            "c": (100, 200, 300, 300),
+            "d": (0, 100, 100, 300),
+            "e": (100, 100, 200, 200),
+        }
+        self.assertIsNone(dwindle.build_tree(pinwheel))
+
+    def test_a_missing_tile_leaves_the_others_their_splits(self):
+        tree = dwindle.build_tree(boxes(DESKTOP), 2)
+        kept = dwindle.keep_tiles(tree, set(DESKTOP) - {"claude", "grok"})
+        self.assertEqual(
+            kept, tree.second._replace(second=dwindle.keep_tiles(tree.second.second, set(DESKTOP) - {"grok"}))
+        )
+        self.assertIsNone(dwindle.keep_tiles(tree, set()))
+
+
+class Restore(unittest.TestCase):
+    def restore(self, saved, placed, live, layout="dwindle"):
+        """What it asked of Hyprland, for `live` windows mapped in place of the `placed` ones."""
+        answers = {"workspaces": [{**WORKSPACE, "tiledLayout": layout}], "clients": live}
+        with (
+            mock.patch.object(hypr, "query", side_effect=answers.get),
+            mock.patch.object(hypr, "read_option", return_value={"int": 2}),
+            mock.patch.object(hypr, "eval_lua", return_value=True) as eval_lua,
+            mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
+            mock.patch("sys.stdout", io.StringIO()) as out,
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            dwindle.restore(saved, placed)
+        self.logged = out.getvalue()
+        return [call.args[0] for call in (*eval_lua.call_args_list, *dispatch.call_args_list)]
+
+    def desktop(self, places, **fields):
+        return [
+            saved_window(name, ws=5, at=[x, y], size=[w, h], **fields)
+            for name, (x, y, w, h) in places.items()
+        ]
+
+    def windows(self, places, **fields):
+        return [
+            client(name, address=name, workspace=WORKSPACE, at=[x, y], size=[w, h], **fields)
+            for name, (x, y, w, h) in places.items()
+        ]
+
+    def pair(self, saved):
+        return [(win, win["class"]) for win in saved]
+
+    def test_tiles_already_in_place_are_left_alone(self):
+        saved = self.desktop(DESKTOP)
+        self.assertEqual(self.restore(saved, self.pair(saved), self.windows(DESKTOP)), [])
+
+    def test_two_swapped_windows_are_split_again_in_one_request(self):
+        places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        saved = self.desktop(places)
+        live = self.windows({"right": places["left"], "left": places["right"]})
+        (request,) = self.restore(saved, self.pair(saved), live)
+        self.assertIn("focus({ window = 'address:left' })", request)
+        self.assertIn("preselect r", request)
+        self.assertLess(
+            request.index("action = 'on', window = 'address:right'"), request.index("preselect r")
+        )
+        self.assertLess(
+            request.index("preselect r"), request.index("action = 'off', window = 'address:right'")
+        )
+
+    def test_a_window_nobody_saved_is_tiled_last(self):
+        places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        saved = self.desktop(places)
+        live = self.windows({**places, "stranger": (110, 50, 100, 50)})
+        (request,) = self.restore(saved, self.pair(saved), live)
+        self.assertTrue(
+            request.index("action = 'off', window = 'address:stranger'") > request.index("splitratio")
+        )
+
+    def test_a_window_left_floating_is_tiled(self):
+        places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        saved = self.desktop(places)
+        live = self.windows({"right": places["left"], "left": places["right"]})
+        lifted = [dict(window, floating=window["class"] == "right") for window in live]
+        answers = iter([live, lifted])
+        with (
+            mock.patch.object(
+                hypr,
+                "query",
+                side_effect=lambda cmd: (
+                    [{**WORKSPACE, "tiledLayout": "dwindle"}] if cmd == "workspaces" else next(answers)
+                ),
+            ),
+            mock.patch.object(hypr, "read_option", return_value={}),
+            mock.patch.object(hypr, "eval_lua", return_value=False),
+            mock.patch.object(hypr, "dispatch", return_value=True) as dispatch,
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            dwindle.restore(saved, self.pair(saved))
+        dispatch.assert_called_once_with("hl.dsp.window.float({ action = 'off', window = 'address:right' })")
+
+    def test_another_layout_is_left_alone(self):
+        saved = self.desktop(DESKTOP)
+        live = self.windows({"only": (0, 0, 9, 9)})
+        self.assertEqual(self.restore(saved, self.pair(saved), live, layout="scrolling"), [])
+
+    def test_a_fullscreen_window_keeps_the_others_in_their_places(self):
+        places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        saved = self.desktop(places) + self.desktop({"film": (0, 0, 300, 300)}, fullscreen=2)
+        live = self.windows({"right": places["left"], "left": places["right"]})
+        live += self.windows({"film": (0, 0, 300, 300)}, fullscreen=2)
+        request, after = self.restore(saved, self.pair(saved), live)
+        self.assertIn("fullscreen_state({ internal = 0", request)
+        self.assertIn("mode = 'fullscreen', action = 'set', window = 'address:film'", after)

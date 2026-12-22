@@ -15,6 +15,7 @@ import http.server
 import json
 import os
 import pathlib
+import random
 import select
 import shlex
 import shutil
@@ -27,9 +28,15 @@ import threading
 import time
 import unittest
 import zlib
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "bin", "omarchy-last-session")
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, REPO)
+
+from omarchy_last_session.restore import dwindle  # noqa: E402
+
+SCRIPT = os.path.join(REPO, "bin", "omarchy-last-session")
 CONFIG = os.path.join(HERE, "hyprland.lua")
 DRM_CARD = os.environ.get("OLS_DRM_CARD")
 LIVE = os.environ.get("OLS_LIVE_TESTS") == "1" and all(
@@ -845,6 +852,110 @@ class LiveRestore(unittest.TestCase):
         restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         self.assertEqual(self.boxes(), before, c.requests())
+
+    def assert_boxes_match(self, boxes, wanted, slack=3):
+        """Splits round to whole pixels."""
+        self.assertEqual(boxes.keys(), wanted.keys(), self.comp.requests())
+        for name, (workspace, at, size) in boxes.items():
+            self.assertEqual(workspace, wanted[name][0], name)
+            off = [abs(x - y) for x, y in zip(at + size, wanted[name][1] + wanted[name][2])]
+            self.assertLessEqual(max(off), slack, f"{name}: {boxes} is not {wanted}")
+
+    def tile_boxes(self):
+        return {c["class"]: (c["workspace"]["id"], c["at"], c["size"]) for c in self.comp.clients()}
+
+    def open_uneven_tiles(self):
+        """Eight tiles split by hand in an order no login repeats, two of them resized."""
+        c = self.comp
+        c.dispatch("hl.dsp.focus({ workspace = 5 })")
+        opened = {"a": address(c.open_window("foot --app-id=a"))}
+        for parent, side, name in ("arb", "bdc", "brd", "cre", "ddf", "erg", "adh"):
+            c.dispatch(f"hl.dsp.focus({{ window = {opened[parent]} }})")
+            c.dispatch(f"hl.dsp.layout('preselect {side}')")
+            opened[name] = address(c.open_window(f"foot --app-id={name}"))
+        c.dispatch(f"hl.dsp.window.resize({{ x = 700, y = 300, window = {opened['a']} }})")
+        return opened
+
+    def reboot_to_restore_tiles(self):
+        c = self.comp
+        c.shutdown()
+        c.boot(MONITORS)
+        return c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+
+    def test_eight_dwindle_tiles_come_back_in_their_places_and_sizes(self):
+        c = self.comp
+        c.boot(MONITORS)
+        self.open_uneven_tiles()
+        before = self.tile_boxes()
+        self.snapshot("shutdown", "state")
+        restored = self.reboot_to_restore_tiles()
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assert_boxes_match(self.tile_boxes(), before)
+
+    def test_dwindle_tiles_keep_their_places_around_a_group_and_a_missing_window(self):
+        c = self.comp
+        c.boot(MONITORS)
+        opened = self.open_uneven_tiles()
+        c.dispatch(f"hl.dsp.focus({{ window = {opened['f']} }})")
+        c.dispatch(f"hl.dsp.group.toggle({{ window = {opened['f']} }})")
+        c.open_window("foot --app-id=tab")
+        before = self.tile_boxes()
+        self.assertEqual(before["tab"], before["f"])
+        self.snapshot("shutdown", "state")
+        state = os.path.join(self.work, "state", "session.json")
+        with open(state) as f:
+            saved = json.load(f)
+        next(w for w in saved["windows"] if w["class"] == "g")["cmd"] = "true"
+        with open(state, "w") as f:
+            json.dump(saved, f)
+        restored = self.reboot_to_restore_tiles()
+        self.assertIn("no window turned up for g", restored.stderr)
+        after = self.tile_boxes()
+        # g's half goes to e, the tile it was split from.
+        e_at, e_size = before["e"][1:]
+        g_at, g_size = before["g"][1:]
+        before["e"] = (5, e_at, [g_at[0] + g_size[0] - e_at[0], e_size[1]])
+        del before["g"]
+        # A group's bar is not part of the box it reports, so its split can be off by its height.
+        self.assert_boxes_match(after, before, slack=30)
+
+    def test_any_dwindle_arrangement_can_be_split_again(self):
+        """Random ones, one after another, in one compositor that has to live through them."""
+        c = self.comp
+        c.boot(MONITORS)
+        c.dispatch("hl.dsp.focus({ workspace = 5 })")
+        for name in "abcdefg":
+            c.open_window(f"foot --app-id={name}")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        pick = random.Random(9)
+
+        def random_tree(tiles):
+            if len(tiles) == 1:
+                return tiles[0]
+            at = pick.randrange(1, len(tiles))
+            ratio = pick.uniform(0.7, 1.3)
+            return dwindle.Split(pick.randrange(2), ratio, random_tree(tiles[:at]), random_tree(tiles[at:]))
+
+        def arrange(tree):
+            dwindle.rebuild(tree, {client["address"]: client for client in c.clients()})
+            return self.tile_boxes()
+
+        def shuffled():
+            return pick.sample([client["address"] for client in c.clients()], 7)
+
+        with mock.patch.dict(os.environ, c.env):
+            border = dwindle.read_border()
+            for number in range(25):
+                with self.subTest(number):
+                    wanted = arrange(random_tree(shuffled()))
+                    boxes = {
+                        client["address"]: dwindle.to_box(client["at"], client["size"])
+                        for client in c.clients()
+                    }
+                    arrange(random_tree(shuffled()))
+                    self.assert_boxes_match(arrange(dwindle.build_tree(boxes, border)), wanted)
+        self.assertIsNone(c.hypr.poll(), c.log_tail("hyprland"))
+        self.assertFalse(any(client["floating"] for client in c.clients()))
 
     def test_session_round_trips_across_a_reboot(self):
         self.comp.boot(MONITORS)
