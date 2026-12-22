@@ -26,7 +26,9 @@ HIDDEN_START_FLAGS = ("--no-startup-window", "--keep-alive-for-test")
 WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__.*)-(?P<profile>[^-]+)$")
 # The one it gives a window of an app installed with the Install button, opened
 # with --app-id=<id>: the app's 32-letter id, then the profile directory.
-INSTALLED_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-[^-]+$")
+INSTALLED_APP_CLASS = re.compile(
+    r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-(?P<profile>[^-]+)$"
+)
 
 
 def find_launcher(cls: str) -> str | None:
@@ -123,14 +125,18 @@ def get_web_app_name(url: str) -> str:
 
 
 def build_terminal_command(pid: int, cls: str) -> str:
-    """A terminal's command line says nothing about its contents: relaunch the
-    TUI it was running in that TUI's directory, else reopen in the shell's."""
+    """A terminal's command line says nothing about its contents: relaunch the TUI or agent it
+    was running in that one's directory, else reopen in the shell's."""
     binary, cwd_flag, exec_flag = config.TERMINALS[cls]
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
     if tui is not None and tui_argv:
         argv = build_terminal_argv(binary, cwd_flag, proc.read_cwd(tui) or HOME)
         return shlex.join(argv + ([exec_flag] if exec_flag else []) + tui_argv)
+    agent = agents.find_in_terminal(pid)
+    if agent is not None and is_runnable(agent[1][0]):
+        argv = build_terminal_argv(binary, cwd_flag, proc.read_cwd(agent[0]) or HOME)
+        return shlex.join(argv + ([exec_flag] if exec_flag else []) + agent[1])
     shell = proc.find_descendant(pid, config.SHELLS)
     cwd = (proc.read_cwd(shell) if shell else None) or proc.read_cwd(pid) or HOME
     return shlex.join(build_terminal_argv(binary, cwd_flag, cwd))

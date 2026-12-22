@@ -10,7 +10,7 @@ import shlex
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from omarchy_last_session import hypr, proc, warn
+from omarchy_last_session import hypr, proc
 
 TITLE_SCRIPT = 'printf "\\033]2;%s\\007" "$1"; shift; exec "$@"'
 NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
@@ -33,8 +33,15 @@ DIRECT_SESSION_OPTIONS: dict[str, dict[str, int | str]] = {
 LOCAL_PROVIDER = "omarchy-local"
 # What a pi window needs to reach a model the launcher configured.
 PI_MODEL_OPTIONS = ("--extension", "--provider", "--model")
-# The name the session-recording extension is linked under in pi's extensions.
-PI_EXTENSION_NAME = "omarchy-last-session.ts"
+# How each harness's own command opens a session, for one started by hand in a terminal.
+RESUME_ARGUMENTS = {
+    "agy": ["--conversation", "{}"],
+    "claude": ["--resume", "{}"],
+    "codex": ["resume", "{}"],
+    "copilot": ["--resume={}"],
+    "grok": ["--resume", "{}"],
+    "pi": ["--session", "{}"],
+}
 UUID = re.compile(hypr.CODEX_UUID)
 AGY_PRESENCE = re.compile(rf"/antigravity-cli/presence/({hypr.CODEX_UUID})\.lock")
 GROK_EVENTS = re.compile(rf"/sessions/[^/]+/({hypr.CODEX_UUID})/events\.jsonl")
@@ -322,33 +329,6 @@ def read_pi_record(pid: int) -> str | None:
     return session if UUID.fullmatch(session) else None
 
 
-def install_pi_extension() -> None:
-    """Link the extension that records each pi process's session into pi's extensions,
-    when pi is set up and the name is free or already ours."""
-    source = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extensions", "pi-session.ts"
-    )
-    agent_dir = os.environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent")
-    directory = os.path.join(agent_dir, "extensions")
-    target = os.path.join(directory, PI_EXTENSION_NAME)
-    if not os.path.isfile(source) or not os.path.isdir(directory):
-        return
-    try:
-        if os.path.islink(target):
-            current = os.readlink(target)
-            if current == source:
-                return
-            # Ours from another copy of the plugin, or dangling: point it here.
-            if os.path.basename(current) != os.path.basename(source) and os.path.exists(target):
-                return
-            os.unlink(target)
-        elif os.path.exists(target):
-            return
-        os.symlink(source, target)
-    except OSError as e:
-        warn(f"could not link the pi session extension into {directory}: {e}")
-
-
 def other_pi_in(cwd: str, pid: int) -> bool:
     for path in glob.glob(f"{proc.PROC_ROOT}/[0-9]*"):
         other = int(os.path.basename(path))
@@ -397,34 +377,46 @@ def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
 
 
 def codex_thread(terminal_pid: int | None) -> str | None:
-    """The one conversation the terminal's Codex process shows: from its writer locks, else
-    from the rollout files it has open. Sub-agent threads it runs alongside are left out."""
+    """The conversation the terminal's Codex shows, from the nearest Codex process."""
     if terminal_pid is None:
         return None
-    for child in proc.list_children(terminal_pid):
-        if proc.read_comm(child) != "codex":
-            continue
-        home = agent_home(child, "CODEX_HOME", "~/.codex").rstrip("/") + "/"
-        targets = fd_targets(child)
-        locks: set[str] = set()
-        rollouts: dict[str, str] = {}
-        for target in targets:
-            if os.path.basename(os.path.dirname(target)) == "thread-writer-locks":
-                lock = CODEX_THREAD.fullmatch(os.path.basename(target))
-                if lock:
-                    locks.add(lock[1])
-            rollout = CODEX_ROLLOUT.search(target)
-            if rollout and target.startswith(home):
-                rollouts[rollout[1]] = target
-        for threads in (locks, set(rollouts)):
-            if not threads:
-                continue
-            shown = {
-                thread
-                for thread in threads
-                if not is_codex_subagent(rollouts.get(thread) or find_codex_rollout(home, thread))
-            }
-            return next(iter(shown)) if len(shown) == 1 else None
+    pid = next((pid for pid in descendants(terminal_pid) if proc.read_comm(pid) == "codex"), None)
+    return codex_session(pid) if pid is not None else None
+
+
+def codex_session(pid: int) -> str | None:
+    """The one conversation a Codex process has open: from its writer locks, else from its
+    rollout files. Sub-agent threads it runs alongside are left out."""
+    if proc.read_comm(pid) != "codex":
+        return None
+    home = agent_home(pid, "CODEX_HOME", "~/.codex").rstrip("/") + "/"
+    locks: set[str] = set()
+    rollouts: dict[str, str] = {}
+    for target in fd_targets(pid):
+        if os.path.basename(os.path.dirname(target)) == "thread-writer-locks":
+            lock = CODEX_THREAD.fullmatch(os.path.basename(target))
+            if lock:
+                locks.add(lock[1])
+        rollout = CODEX_ROLLOUT.search(target)
+        if rollout and target.startswith(home):
+            rollouts[rollout[1]] = target
+    shown = {
+        thread
+        for thread in locks or set(rollouts)
+        if not is_codex_subagent(rollouts.get(thread) or find_codex_rollout(home, thread))
+    }
+    return next(iter(shown)) if len(shown) == 1 else None
+
+
+def find_in_terminal(terminal_pid: int) -> tuple[int, list[str]] | None:
+    """(pid, command that reopens its session) of the agent someone started in a terminal. The
+    nearest one: an agent can run another as a tool."""
+    finders = {**LIVE_FINDERS, "codex": codex_session}
+    for pid in descendants(terminal_pid):
+        for agent, finder in finders.items():
+            session = finder(pid)
+            if session:
+                return pid, [agent, *(arg.format(session) for arg in RESUME_ARGUMENTS[agent])]
     return None
 
 

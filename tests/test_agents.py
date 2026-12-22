@@ -180,7 +180,8 @@ class AgentResume(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             mock.patch.object(agents.proc, "PROC_ROOT", directory),
-            mock.patch.object(agents.proc, "list_children", return_value=[42]),
+            mock.patch.object(agents.proc, "list_children", side_effect=lambda pid: [42] if pid == 1 else []),
+            mock.patch.object(agents.proc, "is_host_process", return_value=True),
             mock.patch.object(agents.proc, "read_comm", return_value="codex"),
         ):
             descriptors = Path(directory) / "42" / "fd"
@@ -304,6 +305,27 @@ class LiveSessions(unittest.TestCase):
         self.process(21, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.99.hold"])
         self.assertIsNone(agents.live_session("copilot", 20))
 
+    def test_an_agent_started_by_hand_is_found_below_the_terminals_shell(self):
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash", children=[12])
+        self.process(12, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], children=[13])
+        # One it runs as a tool is not what the terminal shows.
+        self.process(13, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.13.hold"])
+        self.assertEqual(agents.find_in_terminal(10), (12, ["agy", "--conversation", AGY_ID]))
+
+    def test_codex_started_by_hand_is_found_below_the_terminals_shell(self):
+        home = self.home / ".codex"
+        rollout = f"{home}/sessions/2026/12/20/rollout-2026-12-20T15-00-00-{GROK_ID}.jsonl"
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash", children=[12])
+        self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)})
+        self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
+
+    def test_a_terminal_without_an_agent_has_none(self):
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash")
+        self.assertIsNone(agents.find_in_terminal(10))
+
     def test_two_sessions_under_one_terminal_are_ambiguous(self):
         self.process(10, "foot", children=[11, 12])
         self.process(11, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"])
@@ -421,37 +443,3 @@ class LiveSessions(unittest.TestCase):
             self.assertIsNone(agents.read_pi_record(11))
         with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": str(Path(self.root.name) / "none")}):
             self.assertIsNone(agents.live_session("pi", 10))
-
-
-class PiExtension(unittest.TestCase):
-    def test_links_once_and_never_replaces_a_file_of_its_own(self):
-        with tempfile.TemporaryDirectory() as directory:
-            extensions = Path(directory) / "extensions"
-            with mock.patch.dict(agents.os.environ, {"PI_CODING_AGENT_DIR": directory}):
-                agents.install_pi_extension()
-                self.assertFalse(extensions.exists())
-                extensions.mkdir()
-                agents.install_pi_extension()
-                link = extensions / agents.PI_EXTENSION_NAME
-                self.assertTrue(link.is_symlink())
-                self.assertTrue(link.resolve().name == "pi-session.ts" and link.resolve().is_file())
-                agents.install_pi_extension()
-                # A link to another copy of the plugin's extension moves here.
-                other = Path(directory) / "old" / "pi-session.ts"
-                other.parent.mkdir()
-                other.write_text("// older copy")
-                link.unlink()
-                link.symlink_to(other)
-                agents.install_pi_extension()
-                self.assertNotEqual(link.resolve(), other)
-                # Someone else's link and the user's own file are left alone.
-                theirs = Path(directory) / "theirs.ts"
-                theirs.write_text("// another extension")
-                link.unlink()
-                link.symlink_to(theirs)
-                agents.install_pi_extension()
-                self.assertEqual(link.resolve(), theirs)
-                link.unlink()
-                link.write_text("// the user's own")
-                agents.install_pi_extension()
-                self.assertEqual(link.read_text(), "// the user's own")

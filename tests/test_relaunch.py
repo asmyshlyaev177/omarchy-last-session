@@ -359,6 +359,33 @@ class SandboxedWindows(DesktopDirCase):
         self.assertIsNone(self.relaunch("org.gnome.TextEditor", ["gnome-text-editor"]))
 
 
+class AgentInATerminal(unittest.TestCase):
+    """An agent typed at a prompt, not opened from Omarchy's menu."""
+
+    def relaunch(self, cls, is_installed=True):
+        with (
+            mock.patch.object(
+                proc, "find_descendant", side_effect=lambda pid, names: 99 if "bash" in names else None
+            ),
+            mock.patch.object(
+                relaunch.agents, "find_in_terminal", return_value=(77, ["claude", "--resume", "id"])
+            ),
+            mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
+            mock.patch.object(proc, "is_host_process", return_value=True),
+            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
+        ):
+            return relaunch.build_relaunch_command(client(cls))
+
+    def test_it_reopens_its_session_in_its_own_directory(self):
+        self.assertEqual(self.relaunch("foot"), "foot -D /cwd/77 claude --resume id")
+        self.assertEqual(
+            self.relaunch("Alacritty"), "alacritty --working-directory /cwd/77 -e claude --resume id"
+        )
+
+    def test_one_that_is_not_on_path_leaves_the_shell(self):
+        self.assertEqual(self.relaunch("foot", is_installed=False), "foot -D /cwd/99")
+
+
 class SandboxedTui(unittest.TestCase):
     def test_a_terminal_running_a_sandboxed_tui_reopens_in_its_shell(self):
         """The TUI's command line is its own to write, like any sandboxed process's."""
