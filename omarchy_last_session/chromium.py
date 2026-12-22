@@ -16,6 +16,7 @@ from typing import Any
 from omarchy_last_session import config, files, hypr, log, proc, relaunch, warn
 
 USER_DATA_DIR_FLAG = "--user-data-dir="
+PROFILE_FLAG = "--profile-directory="
 # Chromium links this to "<hostname>-<pid>" of the browser that has the profile open, and a
 # crash leaves it behind.
 SINGLETON_LOCK = "SingletonLock"
@@ -42,6 +43,42 @@ def mark_clean_exit(cls: str, cmd: str) -> int:
 def find_user_data_dir(cls: str, cmd: str) -> str | None:
     """The --user-data-dir the window was launched with, else the default."""
     return get_user_data_dir(cls, split_command(cmd))
+
+
+def name_profile(cls: str, cmd: str) -> str:
+    """The command with the profile the window belongs to. Without it a browser of several profiles
+    can open its profile picker: no tabs come back, and the picker takes the window's place."""
+    argv = split_command(cmd)
+    profile = find_web_app_profile(cls)
+    if profile is None and cls in config.CHROMIUM_BROWSERS:
+        profile = find_open_profile(get_user_data_dir(cls, argv))
+    if not argv or profile is None:
+        return cmd
+    return shlex.join([arg for arg in argv if not arg.startswith(PROFILE_FLAG)] + [PROFILE_FLAG + profile])
+
+
+def find_web_app_profile(cls: str) -> str | None:
+    """A web app window's class ends in its profile's directory, with "_" for a space."""
+    match = relaunch.WEB_APP_CLASS.match(cls) or relaunch.INSTALLED_APP_CLASS.match(cls)
+    return match["profile"].replace("_", " ") if match else None
+
+
+def find_open_profile(user_data_dir: str | None) -> str | None:
+    """The profile with windows open, from the browser's Local State. With several open, the one
+    used last: nothing outside the browser tells whose a window is."""
+    if user_data_dir is None:
+        return None
+    try:
+        with files.open_regular_file(os.path.join(user_data_dir, "Local State")) as f:
+            state: dict[str, Any] = json.load(f)["profile"]
+        opened: list[Any] = state.get("last_active_profiles") or []
+        last: Any = state.get("last_used")
+        profile: Any = last if last in opened or not opened else opened[0]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    # It becomes an argument, and names a directory right under this one.
+    is_name = isinstance(profile, str) and os.path.basename(profile) == profile
+    return profile if is_name and os.path.isdir(os.path.join(user_data_dir, profile)) else None
 
 
 def split_command(cmd: str) -> list[str]:

@@ -47,6 +47,51 @@ class ProfileCase(unittest.TestCase):
             return chromium.mark_clean_exit("brave-browser", "brave"), err.getvalue()
 
 
+class NameProfile(ProfileCase):
+    """With two profiles, Chrome opened its profile picker in place of the session (2026-12-22)."""
+
+    def write_state(self, **profile):
+        for name in ("Default", "Profile 2"):
+            os.makedirs(os.path.join(self.user_data, name), exist_ok=True)
+        with open(os.path.join(self.user_data, "Local State"), "w") as f:
+            json.dump({"profile": profile}, f)
+
+    def name(self, cls="brave-browser", cmd="brave --restore-last-session"):
+        return chromium.name_profile(cls, cmd)
+
+    def test_a_browser_reopens_the_profile_it_had_open(self):
+        self.write_state(last_active_profiles=["Profile 2"], last_used="Default")
+        self.assertEqual(self.name(), "brave --restore-last-session '--profile-directory=Profile 2'")
+
+    def test_of_several_open_profiles_the_one_used_last_reopens(self):
+        self.write_state(last_active_profiles=["Default", "Profile 2"], last_used="Profile 2")
+        self.assertIn("Profile 2", self.name())
+
+    def test_a_profile_named_by_an_earlier_launch_is_replaced(self):
+        self.write_state(last_active_profiles=["Default"], last_used="Default")
+        self.assertEqual(
+            self.name(cmd="brave '--profile-directory=Profile 2'"), "brave --profile-directory=Default"
+        )
+
+    def test_a_web_app_reopens_in_the_profile_its_class_names(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        self.assertEqual(
+            self.name("chrome-app.hey.com__-Profile_2", cmd), f"{cmd} '--profile-directory=Profile 2'"
+        )
+
+    def test_a_state_that_names_no_profile_leaves_the_command(self):
+        cmd = "brave --restore-last-session"
+        self.assertEqual(self.name(), cmd)
+        for state in ({}, {"last_used": "Gone"}, {"last_used": "../Default"}, {"last_active_profiles": 3}):
+            with self.subTest(state):
+                self.write_state(**state)
+                self.assertEqual(self.name(), cmd)
+
+    def test_another_app_keeps_its_command(self):
+        self.write_state(last_used="Default")
+        self.assertEqual(self.name("com.t3tools.T3Code", "t3code"), "t3code")
+
+
 class MarkCleanExit(ProfileCase):
     def test_a_crashed_profile_is_marked_normal_and_nothing_else_changes(self):
         prefs = {"profile": {"exit_type": "Crashed", "name": "Me"}, "other": [1, "é"]}

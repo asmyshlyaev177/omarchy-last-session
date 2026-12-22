@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import NamedTuple, Optional, TextIO, TypedDict
 
-from omarchy_last_session import config, files, hypr, kitty, log, proc, relaunch, warn
+from omarchy_last_session import chromium, config, files, hypr, kitty, log, proc, relaunch, warn
 
 # "class" is a keyword, so the functional form. Every key here has been written
 # since the first release.
@@ -132,6 +132,8 @@ def snapshot_windows() -> list[SavedWindow]:
                 workspace = hypr.format_workspace_selector(client["workspace"])
                 log(f"could not save {client['class']} on workspace {workspace}: no replayable launcher")
             continue
+        if proc.is_host_process(pid):
+            cmd = chromium.name_profile(client["class"], cmd)
         once = does_launch_once(client, pid in sessions)
         spawn = pid not in launched or not once
         # Only a launch that brings back the whole process counts for it: a web

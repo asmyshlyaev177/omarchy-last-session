@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import config, hypr, kitty, proc, sandbox, session
+from omarchy_last_session import chromium, config, hypr, kitty, proc, sandbox, session
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
@@ -74,14 +74,16 @@ class Save(StateDirCase):
             client("google-chrome", pid=7),
             client("google-chrome", pid=7),
         ]
-        with pretend_runnable():
+        with pretend_runnable(), mock.patch.object(chromium, "find_open_profile", return_value="Profile 1"):
             self.save_with(three, cmdline=(chrome,))
+        browser = f"{chrome} --restore-last-session '--profile-directory=Profile 1'"
+        app = f"{chrome} --app=https://web.whatsapp.com/ --profile-directory=Default"
         self.assertEqual(
             [(w["class"], w["spawn"], w["cmd"]) for w in self.read_session()],
             [
-                ("chrome-web.whatsapp.com__-Default", True, f"{chrome} --app=https://web.whatsapp.com/"),
-                ("google-chrome", True, f"{chrome} --restore-last-session"),
-                ("google-chrome", False, f"{chrome} --restore-last-session"),
+                ("chrome-web.whatsapp.com__-Default", True, app),
+                ("google-chrome", True, browser),
+                ("google-chrome", False, browser),
             ],
         )
 
