@@ -235,6 +235,15 @@ class IsHostProcess(FakeProc):
         """Landlock rules do not show in /proc at all."""
         self.assertFalse(self.check({"NoNewPrivs": 1}, {"NoNewPrivs": 1}))
 
+    def test_a_compositor_that_is_gone_is_an_error(self):
+        self.make(self.OWN)
+        proc.require_compositor()
+        os.remove(os.path.join(self.root.name, str(self.OWN), "status"))
+        with self.assertRaises(OSError):
+            proc.require_compositor()
+        with mock.patch.object(proc.hypr, "read_compositor_pid", return_value=None):
+            self.assertRaises(OSError, proc.require_compositor)
+
     def test_a_name_that_is_not_utf8_is_read(self):
         """The kernel cuts one at 15 bytes, even inside a character, and one such stopped every save."""
         self.make(self.OWN)

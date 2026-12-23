@@ -252,6 +252,13 @@ def is_restarted_electron(pid: int) -> bool:
     return is_like_compositor(pid, status) and is_bundled_electron(pid)
 
 
+def require_compositor() -> None:
+    """Without it to compare with, every process looks sandboxed, and no window would be saved."""
+    compositor = hypr.read_compositor_pid()
+    if compositor is None or read_status(compositor) is None:
+        raise OSError("Hyprland is gone, so its windows cannot be told from sandboxed ones")
+
+
 def is_like_compositor(pid: int, status: dict[str, str]) -> bool:
     """The compositor's credentials, LSM labels and namespaces."""
     compositor = hypr.read_compositor_pid()

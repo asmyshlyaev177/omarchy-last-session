@@ -226,6 +226,7 @@ class StateDirCase(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.use_state_dir(self.dir.name)
         pretend_host_process(self)
+        self.patch(proc, "require_compositor", lambda: None)
 
     def use_state_dir(self, path):
         """Point every state path at path, which need not exist yet."""

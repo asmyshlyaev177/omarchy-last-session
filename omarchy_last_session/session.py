@@ -167,6 +167,7 @@ def snapshot_windows() -> list[SavedWindow]:
             entry["scrolling_width"] = scrolling_seat.width
             entry["scrolling_last"] = scrolling_seat.last
         windows.append(entry)
+    proc.require_compositor()
     _unsaved_named.clear()
     _unsaved_named.update(unsaved)
     return windows
@@ -202,6 +203,8 @@ def write_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
         if text:
             written[pid] = config.KITTY_SESSION_FILE.format(pid=pid)
             write_private(written[pid], text)
+    # The last snapshot, which may be kept, names the files there now.
+    proc.require_compositor()
     for path in glob.glob(config.KITTY_SESSION_GLOB):
         if path not in written.values():
             os.unlink(path)

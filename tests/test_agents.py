@@ -114,8 +114,9 @@ class AgentResume(unittest.TestCase):
             for session in (None, GROK_ID):
                 with (
                     self.subTest(model=model, session=session),
-                    mock.patch.object(agents, "live_session", return_value=session),
+                    mock.patch.object(agents, "live_session") as live,
                 ):
+                    live.side_effect = lambda agent, pid, found=session: found if agent == "pi" else None
                     saved = agents.resume_command(self.terminal(*launcher, "--prompt", "job"), pid=42)
                     resumed = ("--session", session) if session else ()
                     self.assertEqual(saved, self.terminal(*launcher, *resumed))

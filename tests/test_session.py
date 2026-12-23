@@ -53,6 +53,25 @@ class Save(StateDirCase):
         self.assertIn("could not save odd", out.getvalue())
         self.assertNotIn("hunter2", out.getvalue())
 
+    def test_a_compositor_that_goes_during_a_save_keeps_the_last_snapshot(self):
+        """Every window then looks sandboxed. An empty snapshot took its place."""
+        self.write_session([{"class": "code"}])
+        layout = os.path.join(self.dir.name, "kitty-7.session")
+        with open(layout, "w") as f:
+            f.write("new_tab\n")
+        for answers in ([OSError], [None, OSError]):
+            survives = len(answers) == 1
+            with (
+                self.subTest(answers),
+                mock.patch.object(proc, "is_host_process", return_value=False),
+                mock.patch.object(sandbox, "build_sandbox_command", return_value=None),
+                mock.patch.object(proc, "require_compositor", side_effect=answers),
+                self.assertRaises(OSError),
+            ):
+                self.save_with([client("kitty", pid=7)])
+            self.assertEqual(self.read_session(), [{"class": "code"}])
+            self.assertEqual(os.path.exists(layout), survives)
+
     def test_an_error_that_is_not_one_windows_keeps_the_last_snapshot(self):
         self.write_session([{"class": "code"}])
         with (

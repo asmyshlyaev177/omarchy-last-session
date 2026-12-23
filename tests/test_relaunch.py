@@ -179,6 +179,13 @@ class RelaunchCommand(DesktopDirCase):
             cmd = relaunch.build_relaunch_command(client("chrome-example.com__-Default"))
         self.assertIn("--app=https://example.com/", cmd)
 
+    def test_the_window_that_installs_a_missing_agent_is_not_saved(self):
+        """It would install the agent and give it its prompt at every login."""
+        script = "omarchy-show-logo; omarchy-install-ai-cli crush && omarchy-agent --prompt job"
+        argv = ["/usr/bin/foot", "--app-id=org.omarchy.terminal", "-e", "bash", "-c", script]
+        with pretend_runnable(), mock.patch.object(proc, "read_cmdline", return_value=argv):
+            self.assertIsNone(relaunch.build_relaunch_command(client("org.omarchy.terminal")))
+
     def test_a_class_in_launchers_is_saved_by_its_launcher(self):
         with (
             mock.patch.dict(config.LAUNCHERS, {"my-app": "my-app-launch"}),

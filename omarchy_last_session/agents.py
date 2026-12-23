@@ -42,6 +42,8 @@ PROMPT_OPTIONS = {
     "ori": ("ori", "--prompt"),
     "qwen": ("qwen", "--prompt-interactive"),
 }
+# What Omarchy runs in a window of its own first when an agent's command is missing.
+INSTALLER = "omarchy-install-ai-cli"
 # Omarchy's provider name for a model served on this machine.
 LOCAL_PROVIDER = "omarchy-local"
 # What a pi window needs to reach a model the launcher configured.
@@ -96,7 +98,8 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         # --continue. Open the harness without that guess.
         # It starts itself this way, prompt and all, for a local model that is not running.
         args = drop_options(argv[agent_start + 2 :], {"--continue": 0, "--prompt": 1})
-        agent = "pi" if "--local-model" in args else option_value(args, "--agent") or ""
+        # It names no agent when the local model is the default one, which opens in pi.
+        agent = "pi" if "--local-model" in args else option_value(args, "--agent") or "pi"
         # A window restored once keeps the session it moved to since.
         # The launcher refuses a session for the others, and the window would close.
         session = None if agent in DIRECT_SESSION_OPTIONS else live_session(agent, pid)
