@@ -48,6 +48,13 @@ def find_candidates(pending: list[SavedWindow], client: hypr.Client) -> list[int
     return [i for i, win in enumerate(pending) if program and get_program_name(win.get("cmd", "")) == program]
 
 
+def is_same_app(cls: str, other: str) -> bool:
+    """By class alone, where a Chromium browser has several: a program can be one that many apps
+    run on, such as electron."""
+    browser = config.CHROMIUM_BROWSERS.get(cls)
+    return cls == other or (browser is not None and browser == config.CHROMIUM_BROWSERS.get(other))
+
+
 def score_fit(win: SavedWindow, client: hypr.Client, live_argv: list[str]) -> Fit:
     """Command first, so two browsers on different profiles stay apart, then
     title, then workspace. A browser opens its windows wherever it likes, so

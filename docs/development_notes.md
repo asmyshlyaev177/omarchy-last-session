@@ -98,7 +98,7 @@ Omarchy shell plugin that saves the open windows and reopens them after a reboot
 - Without `dwindle:preserve_split`, which Omarchy turns on and Hyprland leaves off, Dwindle stacks an area taller than wide and splits any other side by side, at every recalculation (`DwindleAlgorithm.cpp`, Hyprland 0.57.2). A grid reads as rows or as columns, and rebuilt the wrong way round it came back with two corners swapped, only on CI (2026-12-22). `dwindle.find_splits` prefers the splits Dwindle keeps. It takes `split_width_multiplier` for 1.
 - A split's tiles all end one whole gap apart along it. Two columns whose rows end within a few pixels of each other leave a narrower clear line across both, which is not a split, so `dwindle.split_tiles` takes the widest gap. Between equal ones it takes the most even, since Dwindle limits a ratio to 0.1 to 1.9 and peeling a row of thin tiles off one end goes past that.
 - Floating one tab of a group floats the group, and it is tiled again as one. Its bar is not part of the box its tabs report, so a split next to a group can be off by the bar's height.
-- A splash screen or a sign-in window can take an app's saved entry and close. `sweep.place_late_windows` gives the entry to a window of the app that turned up since, when the sweep ends, unless that one fits an entry still waiting better.
+- A splash screen or a sign-in window can take an app's saved entry and close. `sweep.place_late_windows` gives the entry to a window of the app that turned up since, when the sweep ends, unless that one fits an entry still waiting better. Only by class (`pairing.is_same_app`): every Electron app on the system `electron` has one program.
 - A web app window is paired by its class alone (`relaunch.is_web_app_class`): its program is the browser's, so one web app could take the place saved for another.
 - Where each agent's open session shows: Claude Code writes `sessions/<pid>.json`; Antigravity holds `presence/<id>.lock` open, Grok `sessions/<cwd>/<id>/events.jsonl`, Copilot `session-state/<id>/inuse.<pid>.hold`, and Codex a writer lock or, in the Arch package, its rollout file. Antigravity and Grok have none until the first message. Copilot's process is named `MainThread` (all 2026-12-20 to 2026-12-22).
 - Codex's approval reviewer runs as a sub-agent with a rollout of its own open in the same process. Its first line names a `parent_thread_id`, so `agents.is_codex_subagent` leaves it out.
@@ -123,7 +123,7 @@ Omarchy shell plugin that saves the open windows and reopens them after a reboot
 ## Verification
 
 ```sh
-python3 -m unittest discover -s tests                                  # 725 tests, about nine seconds
+python3 -m unittest discover -s tests                                  # 726 tests, about nine seconds
 uv run --no-project --python 3.9 python -m unittest discover -s tests  # the CI's 3.9 leg
 uvx ruff check . && uvx ruff format --check .                          # config in pyproject.toml
 uvx mypy==1.19.1                                                       # strict, config in pyproject.toml

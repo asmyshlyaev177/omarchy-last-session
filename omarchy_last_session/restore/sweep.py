@@ -40,9 +40,11 @@ def place_late_windows(
     kept = [(entry, address) for entry, address in placed if address in clients]
     late = {address: client for address, client in clients.items() if address not in seen}
     for entry, address in pairing.pair_arrivals(pending + gone, late):
-        seen.add(address)
         if entry in pending:
             pending.remove(entry)
+        elif not pairing.is_same_app(entry["class"], late[address].get("class", "")):
+            continue
+        seen.add(address)
         place_arrival(entry, address, late[address], origins)
         kept.append((entry, address))
     return kept
