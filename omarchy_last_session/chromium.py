@@ -63,10 +63,11 @@ def name_profile(cls: str, cmd: str) -> str:
 
 def find_web_app_profile(name: str, argv: list[str]) -> str | None:
     """The profile's directory, from the end of the window's class, which has "_" for a space and
-    for itself. The class does not say which browser it is, so a name of the user's own is looked
-    for in the directories of them all, and counts when only one fits."""
-    if "_" not in name or NUMBERED_PROFILE.fullmatch(name):
-        return name.replace("_", " ")
+    for itself. The class does not say which browser it is, so the name is looked for in the
+    directories of them all, and counts when only one fits. One found nowhere is taken for
+    Chromium's own if it looks like it."""
+    if "_" not in name:
+        return name
     flagged = [arg[len(USER_DATA_DIR_FLAG) :] for arg in argv if arg.startswith(USER_DATA_DIR_FLAG)]
     roots = flagged[-1:] or [
         os.path.join(config.CONFIG_HOME, path) for path in config.CHROMIUM_BROWSERS.values()
@@ -74,6 +75,8 @@ def find_web_app_profile(name: str, argv: list[str]) -> str | None:
     paths = [path for root in roots for path in glob.glob(os.path.join(glob.escape(root), "*", ""))]
     found = {os.path.basename(os.path.dirname(path)) for path in paths}
     fitting = [directory for directory in found if fold_name(directory) == fold_name(name)]
+    if not fitting and NUMBERED_PROFILE.fullmatch(name):
+        return name.replace("_", " ")
     return fitting[0] if len(fitting) == 1 else None
 
 

@@ -181,9 +181,10 @@ class RelaunchCommand(DesktopDirCase):
 
     def test_the_window_that_installs_a_missing_agent_is_not_saved(self):
         """It would install the agent and give it its prompt at every login."""
-        script = "omarchy-show-logo; omarchy-install-ai-cli crush && omarchy-agent --prompt job"
-        argv = ["/usr/bin/foot", "--app-id=org.omarchy.terminal", "-e", "bash", "-c", script]
-        for shells in (config.SHELLS, frozenset({"fish"})):
+        script = "omarchy-show-logo; omarchy-install-ai-cli crush && omarchy-agent --prompt "
+        # The second prompt is quoted the way bash's printf %q does it, which shlex cannot read.
+        for shells, prompt in ((config.SHELLS, "job"), (frozenset({"fish"}), r"$'it\'s\na job'")):
+            argv = ["/usr/bin/foot", "--app-id=org.omarchy.terminal", "-e", "bash", "-c", script + prompt]
             with (
                 self.subTest(shells),
                 pretend_runnable(),
@@ -196,6 +197,8 @@ class RelaunchCommand(DesktopDirCase):
         for program in (
             ["codex", "Explain omarchy-install-ai-cli"],
             ["bash", "-c", "codex 'Explain omarchy-install-ai-cli'"],
+            ["bash", "-c", "codex --prompt omarchy-install-ai-cli"],
+            ["bash", "-c", "codex --prompt 'a; omarchy-install-ai-cli crush'"],
         ):
             argv = ["/usr/bin/foot", "--app-id=org.omarchy.agent", "-e", *program]
             with (

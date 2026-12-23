@@ -165,14 +165,27 @@ def build_launcher_argv(agent: str, environment: list[str], session: str | None 
 
 def is_installer(argv: list[str]) -> bool:
     """Whether this is the window that installs a missing agent, and then starts it with its prompt:
-    a shell's script with the installer as a word of its own, not inside a quoted prompt. Omarchy
+    a shell's script that runs the installer, not one that has its name in an argument. Omarchy
     runs it in bash, whatever shells the user has configured."""
     for shell, flag, script in zip(argv, argv[1:], argv[2:]):
         if os.path.basename(shell) in config.SHELLS | {"bash"} and flag == "-c":
-            try:
-                return INSTALLER in shlex.split(script)
-            except ValueError:
-                return INSTALLER in script
+            return runs_installer(script)
+    return False
+
+
+def runs_installer(script: str) -> bool:
+    words = shlex.shlex(script, posix=True, punctuation_chars=True)
+    words.whitespace_split = True
+    words.commenters = ""
+    previous = ";"
+    try:
+        for word in words:
+            if word == INSTALLER and previous in (";", "&&", "||"):
+                return True
+            previous = word
+    except ValueError:
+        # A prompt quoted in a way only bash reads. It comes after the installer.
+        pass
     return False
 
 

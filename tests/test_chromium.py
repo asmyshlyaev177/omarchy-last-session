@@ -89,6 +89,14 @@ class NameProfile(ProfileCase):
         os.makedirs(os.path.join(self.user_data, "Work Profile"))
         self.assertEqual(self.name(cls, cmd), cmd)
 
+    def test_a_web_app_profile_named_like_a_numbered_one_is_looked_up_too(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Profile_2"
+        os.makedirs(os.path.join(self.user_data, "Profile_2"))
+        self.assertEqual(self.name(cls, cmd), f"{cmd} --profile-directory=Profile_2")
+        os.makedirs(os.path.join(self.user_data, "Profile 2"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+
     def test_a_web_app_profile_is_looked_for_in_the_directory_of_its_launch(self):
         os.makedirs(os.path.join(self.user_data, "Work_Profile"))
         other = os.path.join(self.dir.name, "other")
