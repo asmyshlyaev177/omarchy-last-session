@@ -123,7 +123,7 @@ Omarchy shell plugin that saves the open windows and reopens them after a reboot
 ## Verification
 
 ```sh
-python3 -m unittest discover -s tests                                  # 744 tests, about nine seconds
+python3 -m unittest discover -s tests                                  # 745 tests, about nine seconds
 uv run --no-project --python 3.9 python -m unittest discover -s tests  # the CI's 3.9 leg
 uvx ruff check . && uvx ruff format --check .                          # config in pyproject.toml
 uvx mypy==1.19.1                                                       # strict, config in pyproject.toml

@@ -395,6 +395,13 @@ class AgentInATerminal(unittest.TestCase):
         first = shlex.split(self.relaunch("foot"))
         self.assertEqual(shlex.split(self.relaunch("foot", shell=first[3:])), first)
 
+    def test_a_command_line_that_only_starts_like_ours_names_no_shell(self):
+        """Its next argument went into the saved command, and one that ended there stopped the save."""
+        for rest in ((), ("x\nlaunch y",)):
+            with self.subTest(rest):
+                shell = ("sh", "-c", relaunch.THEN_PROMPT, *rest)
+                self.assertEqual(self.relaunch("foot", shell=shell), "foot -D /cwd/77 claude --resume id")
+
     def test_one_no_prompt_started_closes_with_its_program(self):
         plain = "foot -D /cwd/77 claude --resume id"
         self.assertEqual(self.relaunch("foot", shell=()), plain)

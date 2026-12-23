@@ -160,7 +160,7 @@ def add_prompt(shell: int | None, program_pid: int, program: list[str]) -> list[
     restore leaves its window or pane, and the layout, in place."""
     if shell is not None and program_pid in proc.iter_descendants(shell):
         argv = proc.read_cmdline(shell) or []
-        is_ours = argv[1:3] == ["-c", THEN_PROMPT]
+        is_ours = argv[1:3] == ["-c", THEN_PROMPT] and any(name in config.SHELLS for name in argv[3:4])
         # A launcher's own `sh -c` closes with its program.
         if is_ours or "-c" not in argv:
             name = argv[3] if is_ours else proc.read_comm(shell) or "sh"
