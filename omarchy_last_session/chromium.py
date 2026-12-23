@@ -47,13 +47,13 @@ def find_user_data_dir(cls: str, cmd: str) -> str | None:
     return get_user_data_dir(cls, split_command(cmd))
 
 
-def name_profile(cls: str, cmd: str) -> str:
+def name_profile(cls: str, cmd: str, pid: int) -> str:
     """The command with the profile the window belongs to. Without it a browser of several profiles
     can open its profile picker: no tabs come back, and the picker takes the window's place."""
     argv = split_command(cmd)
     web_app = relaunch.match_web_app(cls)
     if web_app:
-        profile = find_web_app_profile(web_app["profile"], argv)
+        profile = find_web_app_profile(web_app["profile"], argv, pid)
     else:
         profile = find_open_profile(get_user_data_dir(cls, argv)) if cls in config.CHROMIUM_BROWSERS else None
     if not argv or profile is None:
@@ -61,17 +61,18 @@ def name_profile(cls: str, cmd: str) -> str:
     return shlex.join([arg for arg in argv if not arg.startswith(PROFILE_FLAG)] + [PROFILE_FLAG + profile])
 
 
-def find_web_app_profile(name: str, argv: list[str]) -> str | None:
+def find_web_app_profile(name: str, argv: list[str], pid: int) -> str | None:
     """The profile's directory, from the end of the window's class, which has "_" for a space and
     for itself. The class does not say which browser it is, so the name is looked for in the
-    directories of them all, and counts when only one fits. One found nowhere is taken for
-    Chromium's own if it looks like it."""
+    directory that the window's process has locked, else in those of them all, and counts when only
+    one fits. One found nowhere is taken for Chromium's own if it looks like it."""
     if "_" not in name:
         return name
     flagged = [arg[len(USER_DATA_DIR_FLAG) :] for arg in argv if arg.startswith(USER_DATA_DIR_FLAG)]
     roots = flagged[-1:] or [
         os.path.join(config.CONFIG_HOME, path) for path in config.CHROMIUM_BROWSERS.values()
     ]
+    roots = [root for root in roots if read_lock_pid(root) == pid] or roots
     paths = [path for root in roots for path in glob.glob(os.path.join(glob.escape(root), "*", ""))]
     found = {os.path.basename(os.path.dirname(path)) for path in paths}
     fitting = [directory for directory in found if fold_name(directory) == fold_name(name)]
@@ -160,13 +161,17 @@ def find_profile_owner(cls: str, cmd: str) -> int | None:
     user_data_dir = get_user_data_dir(cls, tokens)
     if not tokens or user_data_dir is None:
         return None
+    pid = read_lock_pid(user_data_dir)
+    if pid is None:
+        return None
+    argv = relaunch.unflatten_argv(proc.read_cmdline(pid) or [])
+    is_same_program = bool(argv) and os.path.basename(argv[0]) == os.path.basename(tokens[0])
+    return pid if is_same_program and get_user_data_dir(cls, argv) == user_data_dir else None
+
+
+def read_lock_pid(user_data_dir: str) -> int | None:
     try:
         lock = LOCK_TARGET.fullmatch(os.readlink(os.path.join(user_data_dir, SINGLETON_LOCK)))
     except OSError:
         return None
-    if lock is None or lock["host"] != socket.gethostname():
-        return None
-    pid = int(lock["pid"])
-    argv = relaunch.unflatten_argv(proc.read_cmdline(pid) or [])
-    is_same_program = bool(argv) and os.path.basename(argv[0]) == os.path.basename(tokens[0])
-    return pid if is_same_program and get_user_data_dir(cls, argv) == user_data_dir else None
+    return int(lock["pid"]) if lock and lock["host"] == socket.gethostname() else None

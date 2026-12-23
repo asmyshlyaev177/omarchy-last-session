@@ -178,7 +178,9 @@ def snapshot_windows() -> list[SavedWindow]:
 
 def build_saved_command(client: hypr.Client, session_file: str | None) -> str | None:
     cmd = relaunch.build_relaunch_command(client, session_file)
-    return chromium.name_profile(client["class"], cmd) if cmd and proc.is_host_process(client["pid"]) else cmd
+    if not cmd or not proc.is_host_process(client["pid"]):
+        return cmd
+    return chromium.name_profile(client["class"], cmd, client["pid"])
 
 
 def does_launch_once(client: hypr.Client, has_session_file: bool) -> bool:

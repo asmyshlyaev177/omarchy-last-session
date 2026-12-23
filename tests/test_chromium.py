@@ -57,7 +57,7 @@ class NameProfile(ProfileCase):
             json.dump({"profile": profile}, f)
 
     def name(self, cls="brave-browser", cmd="brave --restore-last-session"):
-        return chromium.name_profile(cls, cmd)
+        return chromium.name_profile(cls, cmd, os.getpid())
 
     def test_a_browser_reopens_the_profile_it_had_open(self):
         self.write_state(last_active_profiles=["Profile 2"], last_used="Default")
@@ -96,6 +96,17 @@ class NameProfile(ProfileCase):
         self.assertEqual(self.name(cls, cmd), f"{cmd} --profile-directory=Profile_2")
         os.makedirs(os.path.join(self.user_data, "Profile 2"))
         self.assertEqual(self.name(cls, cmd), cmd)
+
+    def test_a_web_app_profile_is_looked_for_in_the_browser_that_has_its_window(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Profile_2"
+        os.makedirs(os.path.join(self.user_data, "Profile 2"))
+        other = os.path.join(self.dir.name, "google-chrome")
+        os.makedirs(os.path.join(other, "Profile_2"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+        lock = os.path.join(self.user_data, chromium.SINGLETON_LOCK)
+        os.symlink(f"{socket.gethostname()}-{os.getpid()}", lock)
+        self.assertEqual(self.name(cls, cmd), f"{cmd} '--profile-directory=Profile 2'")
 
     def test_a_web_app_profile_is_looked_for_in_the_directory_of_its_launch(self):
         os.makedirs(os.path.join(self.user_data, "Work_Profile"))
