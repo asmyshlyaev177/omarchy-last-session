@@ -77,7 +77,9 @@ def find_open_profile(user_data_dir: str | None) -> str | None:
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     # It becomes an argument, and names a directory right under this one.
-    is_name = isinstance(profile, str) and os.path.basename(profile) == profile
+    is_name = (
+        isinstance(profile, str) and os.path.basename(profile) == profile and profile not in ("", ".", "..")
+    )
     return profile if is_name and os.path.isdir(os.path.join(user_data_dir, profile)) else None
 
 

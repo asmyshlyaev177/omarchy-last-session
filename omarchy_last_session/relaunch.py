@@ -31,6 +31,11 @@ INSTALLED_APP_CLASS = re.compile(
 )
 
 
+# Runs a program, then the shell named first. Both are arguments and never part of the script, so
+# no shell reads a file name as code: fish and sh disagree on a backslash in quotes.
+THEN_PROMPT = '"$@"; exec "$0"'
+
+
 def find_launcher(cls: str) -> str | None:
     """The [launchers] program for this class, when it is installed."""
     program = config.LAUNCHERS.get(cls)
@@ -127,7 +132,6 @@ def get_web_app_name(url: str) -> str:
 def build_terminal_command(pid: int, cls: str) -> str:
     """A terminal's command line says nothing about its contents: relaunch the TUI or agent it
     was running in that one's directory, else reopen in the shell's."""
-    binary, cwd_flag, _ = config.TERMINALS[cls]
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
     if tui is not None and tui_argv:
@@ -137,6 +141,7 @@ def build_terminal_command(pid: int, cls: str) -> str:
         return build_program_command(pid, cls, *agent)
     shell = proc.find_descendant(pid, config.SHELLS)
     cwd = (proc.read_cwd(shell) if shell else None) or proc.read_cwd(pid) or HOME
+    binary, cwd_flag, _ = config.TERMINALS[cls]
     return shlex.join(build_terminal_argv(binary, cwd_flag, cwd))
 
 
@@ -145,13 +150,13 @@ def build_program_command(terminal_pid: int, cls: str, program_pid: int, program
     exits, so a program that fails at restore leaves its window, and the layout, in place."""
     binary, cwd_flag, exec_flag = config.TERMINALS[cls]
     shell = proc.find_descendant(terminal_pid, config.SHELLS)
-    if shell is not None and program_pid in agents.descendants(shell):
-        name = proc.read_comm(shell) or ""
-        back_to_prompt = f"; exec {shlex.quote(name)}"
+    if shell is not None and program_pid in proc.iter_descendants(shell):
         argv = proc.read_cmdline(shell) or []
-        # A launcher's `sh -c` closes with its program; the plugin's own ends in a prompt.
-        if "-c" not in argv or argv[-1].endswith(back_to_prompt):
-            program = [name, "-c", shlex.join(program) + back_to_prompt]
+        is_ours = argv[1:3] == ["-c", THEN_PROMPT]
+        # A launcher's own `sh -c` closes with its program.
+        if is_ours or "-c" not in argv:
+            name = argv[3] if is_ours else proc.read_comm(shell) or "sh"
+            program = ["sh", "-c", THEN_PROMPT, name, *program]
     terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
     return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
 

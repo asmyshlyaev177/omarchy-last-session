@@ -73,8 +73,9 @@ def restore_workspace(
     if len(pairs) < 2:
         return
     # A window that did not come back still tells where the others were.
-    seats = [(win, address) for win, address in pairs]
-    seats += [(win, f"missing {i}") for i, win in enumerate(saved) if all(win is not p[0] for p in pairs)]
+    seats = pairs + [
+        (win, f"missing {i}") for i, win in enumerate(saved) if all(win is not p[0] for p in pairs)
+    ]
     tree = build_tree(find_saved_boxes(seats), border)
     if tree is None:
         log(f"the tiles saved on workspace {selector} were not split in two; leaving them as they are")

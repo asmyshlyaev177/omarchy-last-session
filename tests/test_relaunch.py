@@ -3,6 +3,7 @@ real machine."""
 
 import os
 import shlex
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -365,7 +366,7 @@ class AgentInATerminal(unittest.TestCase):
 
     def relaunch(self, cls, is_installed=True, shell=("bash",)):
         with (
-            mock.patch.object(relaunch.agents, "descendants", return_value=[77] if shell else []),
+            mock.patch.object(proc, "iter_descendants", return_value=[77] if shell else []),
             mock.patch.object(proc, "read_comm", return_value="bash"),
             mock.patch.object(proc, "read_cmdline", return_value=list(shell)),
             mock.patch.object(
@@ -383,16 +384,16 @@ class AgentInATerminal(unittest.TestCase):
     def test_it_reopens_its_session_in_its_own_directory(self):
         self.assertEqual(
             shlex.split(self.relaunch("foot")),
-            ["foot", "-D", "/cwd/77", "bash", "-c", "claude --resume id; exec bash"],
+            ["foot", "-D", "/cwd/77", "sh", "-c", relaunch.THEN_PROMPT, "bash", "claude", "--resume", "id"],
         )
         self.assertEqual(
-            shlex.split(self.relaunch("Alacritty"))[-4:],
-            ["-e", "bash", "-c", "claude --resume id; exec bash"],
+            shlex.split(self.relaunch("Alacritty"))[3:],
+            ["-e", "sh", "-c", relaunch.THEN_PROMPT, "bash", "claude", "--resume", "id"],
         )
 
     def test_a_restored_one_is_saved_the_same_again(self):
         first = shlex.split(self.relaunch("foot"))
-        self.assertEqual(shlex.split(self.relaunch("foot", shell=first[-3:])), first)
+        self.assertEqual(shlex.split(self.relaunch("foot", shell=first[3:])), first)
 
     def test_one_no_prompt_started_closes_with_its_program(self):
         plain = "foot -D /cwd/77 claude --resume id"
@@ -416,8 +417,17 @@ class TuiAtAPrompt(unittest.TestCase):
         ):
             cmd = relaunch.build_relaunch_command(client("foot", pid=1234))
         self.assertEqual(
-            shlex.split(cmd), ["foot", "-D", "/cwd/77", "fish", "-c", "nvim 'my notes.md'; exec fish"]
+            shlex.split(cmd),
+            ["foot", "-D", "/cwd/77", "sh", "-c", relaunch.THEN_PROMPT, "fish", "nvim", "my notes.md"],
         )
+
+    def test_a_file_name_is_never_read_as_a_command(self):
+        """Quoted into a script, this one closed fish's quotes and ran the rest."""
+        name = "x\\'; touch pwned #"
+        with tempfile.TemporaryDirectory() as directory:
+            script = ["sh", "-c", relaunch.THEN_PROMPT, "true", "printf", "%s", name]
+            done = subprocess.run(script, cwd=directory, capture_output=True, text=True, check=True)
+            self.assertEqual((done.stdout, os.listdir(directory)), (name, []))
 
 
 class SandboxedTui(unittest.TestCase):

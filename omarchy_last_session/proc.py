@@ -10,7 +10,7 @@ import select
 import signal
 import time
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 
 from omarchy_last_session import hypr
 
@@ -147,19 +147,22 @@ def wait_for_exit(pins: dict[int, int], timeout: float) -> set[int]:
     return set(running.values())
 
 
-def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:
-    """Breadth-first search under pid for a host process whose comm is in names."""
+def iter_descendants(pid: int, max_depth: int = 5) -> Iterator[int]:
+    """Host processes under pid, nearest first."""
     queue = deque((child, 1) for child in list_children(pid))
     while queue:
         current, depth = queue.popleft()
         # A sandboxed process names itself, and what it starts is sandboxed too.
         if not is_host_process(current):
             continue
-        if read_comm(current) in names:
-            return current
+        yield current
         if depth < max_depth:
             queue.extend((child, depth + 1) for child in list_children(current))
-    return None
+
+
+def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:
+    """The nearest host process under pid whose comm is in names."""
+    return next((child for child in iter_descendants(pid, max_depth) if read_comm(child) in names), None)
 
 
 def read_namespace_inode(pid: int, kind: str) -> int | None:

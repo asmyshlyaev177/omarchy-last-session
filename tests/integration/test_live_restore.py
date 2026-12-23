@@ -944,7 +944,7 @@ class LiveRestore(unittest.TestCase):
 
         saved = self.snapshot("shutdown", "state")
         command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
-        self.assertEqual(shlex.split(command)[-3:], ["bash", "-c", "agy; exec bash"])
+        self.assertEqual(shlex.split(command)[-2:], ["bash", "agy"])
         with open(os.path.join(c.home, ".agy-fails"), "w"):
             pass
         self.assertEqual(self.reboot_to_restore_tiles().stderr, "")

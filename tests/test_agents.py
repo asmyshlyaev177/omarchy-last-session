@@ -486,5 +486,12 @@ class LiveSessions(unittest.TestCase):
             # A record older than the process is an earlier process's with the same pid.
             self.record(11, CLAUDE_ID, 1000000100)
             self.assertIsNone(agents.read_pi_record(11))
+            # One that is not text, or not a file, is ignored and does not stop the save.
+            record = runtime / "omarchy-last-session" / "pi" / "11"
+            record.write_bytes(b"\xff\xfe")
+            self.assertIsNone(agents.read_pi_record(11))
+            record.unlink()
+            os.mkfifo(record)
+            self.assertIsNone(agents.read_pi_record(11))
         with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": str(Path(self.root.name) / "none")}):
             self.assertIsNone(agents.live_session("pi", 10))

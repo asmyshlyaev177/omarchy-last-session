@@ -10,7 +10,7 @@ import shlex
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from omarchy_last_session import hypr, proc
+from omarchy_last_session import files, hypr, proc
 
 TITLE_SCRIPT = 'printf "\\033]2;%s\\007" "$1"; shift; exec "$@"'
 NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
@@ -20,11 +20,9 @@ CODEX_ROLLOUT = re.compile(rf"/sessions/\d{{4}}/\d\d/\d\d/rollout-[^/]*-({hypr.C
 # Harnesses with exact session selection in the Omarchy launcher, plus Grok
 # and Copilot, which the launcher opens fresh but whose own CLIs resume by ID.
 RESUMABLE = {"agy", "claude", "codex", "copilot", "grok", "kilo", "opencode", "pi"}
-# Relaunched as their own command with the session appended, since the
-# Omarchy launcher refuses --session for them.
-DIRECT_RESUME = {"copilot", "grok"}
-# Options that pick or seed a session, and how many values each takes; they
-# are dropped before the live session is appended. "?" takes one if present.
+# The harnesses relaunched as their own command, since the Omarchy launcher refuses
+# --session for them. Their options that pick or seed a session, with how many values each
+# takes, are dropped before the live session is appended. "?" takes one if present.
 DIRECT_SESSION_OPTIONS: dict[str, dict[str, int | str]] = {
     "copilot": {"--resume": "?", "-r": "?", "--continue": 0, "--interactive": 1, "-i": 1},
     "grok": {"--resume": "?", "-r": "?", "--continue": 0, "-c": 0, "--session-id": 1, "-s": 1, "--fork": "?"},
@@ -33,15 +31,6 @@ DIRECT_SESSION_OPTIONS: dict[str, dict[str, int | str]] = {
 LOCAL_PROVIDER = "omarchy-local"
 # What a pi window needs to reach a model the launcher configured.
 PI_MODEL_OPTIONS = ("--extension", "--provider", "--model")
-# How each harness's own command opens a session, for one started by hand in a terminal.
-RESUME_ARGUMENTS = {
-    "agy": ["--conversation", "{}"],
-    "claude": ["--resume", "{}"],
-    "codex": ["resume", "{}"],
-    "copilot": ["--resume={}"],
-    "grok": ["--resume", "{}"],
-    "pi": ["--session", "{}"],
-}
 # What runs an agent that is a script, so the agent's own name comes second.
 INTERPRETERS = {"bash", "bun", "node", "sh"}
 # Options that answer one prompt and exit.
@@ -51,9 +40,13 @@ AGY_PRESENCE = re.compile(rf"/antigravity-cli/presence/({hypr.CODEX_UUID})\.lock
 GROK_EVENTS = re.compile(rf"/sessions/[^/]+/({hypr.CODEX_UUID})/events\.jsonl")
 COPILOT_HOLD = re.compile(rf"/session-state/({hypr.CODEX_UUID})/inuse\.(\d+)\.hold")
 PI_SESSION = re.compile(rf"(\d{{4}}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{{3}}Z)_({hypr.CODEX_UUID})\.jsonl")
+# How each harness's own command names the session to open.
 SESSION_FLAGS = {
     "agy": "--conversation",
     "claude": "--resume",
+    "codex": "resume",
+    "copilot": "--resume",
+    "grok": "--resume",
     "kilo": "--session",
     "opencode": "--session",
     "pi": "--session",
@@ -108,13 +101,12 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         resume = [binary, "--approve-for-me", "resume"]
         if session:
             resume.append(session)
-    elif agent in DIRECT_RESUME:
-        session = live_session(agent, pid) or option_value(args, "--resume")
+    elif agent in DIRECT_SESSION_OPTIONS:
+        session = live_session(agent, pid) or option_value(args, SESSION_FLAGS[agent])
         if not session:
             return command
         kept = drop_options(args, DIRECT_SESSION_OPTIONS[agent])
-        flag = ["--resume=" + session] if agent == "copilot" else ["--resume", session]
-        resume = [argv[agent_start]] + kept + flag
+        resume = [argv[agent_start]] + kept + build_session_arguments(agent, session)
     elif agent == "pi" and any(option in args for option in PI_MODEL_OPTIONS):
         session = live_session(agent, pid) or option_value(args, "--session")
         provider, model = option_value(args, "--provider"), option_value(args, "--model")
@@ -138,6 +130,12 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
             if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
                 resume.append("--account-home=" + arg.split("=", 1)[1])
     return shlex.join(argv[:agent_start] + resume)
+
+
+def build_session_arguments(agent: str, session: str) -> list[str]:
+    # Copilot's value is optional, so it has to be attached.
+    flag = SESSION_FLAGS[agent]
+    return [f"{flag}={session}"] if agent == "copilot" else [flag, session]
 
 
 def option_value(args: list[str], option: str) -> str | None:
@@ -181,20 +179,13 @@ def live_session(agent: str, terminal_pid: int | None) -> str | None:
     finder = LIVE_FINDERS.get(agent)
     if terminal_pid is None or finder is None:
         return None
-    sessions = {session for pid in descendants(terminal_pid) for session in [finder(pid)] if session}
+    found = {finder(pid) for pid in proc.iter_descendants(terminal_pid)}
+    return get_only({session for session in found if session})
+
+
+def get_only(sessions: set[str]) -> str | None:
+    """The session, unless there are several to choose from."""
     return next(iter(sessions)) if len(sessions) == 1 else None
-
-
-def descendants(pid: int, max_depth: int = 5) -> list[int]:
-    """Host processes under pid, nearest first."""
-    found: list[int] = []
-    level = [pid]
-    for _ in range(max_depth):
-        level = [
-            child for parent in level for child in proc.list_children(parent) if proc.is_host_process(child)
-        ]
-        found += level
-    return found
 
 
 def fd_targets(pid: int) -> list[str]:
@@ -222,7 +213,7 @@ def claude_session(pid: int) -> str | None:
         return None
     home = agent_home(pid, "CLAUDE_CONFIG_DIR", "~/.claude")
     try:
-        with open(os.path.join(home, "sessions", f"{pid}.json")) as f:
+        with files.open_regular_file(os.path.join(home, "sessions", f"{pid}.json")) as f:
             record: Any = json.load(f)
     except (OSError, ValueError):
         return None
@@ -239,29 +230,20 @@ def claude_session(pid: int) -> str | None:
 
 def agy_session(pid: int) -> str | None:
     """Antigravity keeps a presence lock open for the conversation on screen."""
-    matches = {m[1] for target in fd_targets(pid) for m in [AGY_PRESENCE.search(target)] if m}
-    return next(iter(matches)) if len(matches) == 1 else None
+    return get_only({m[1] for m in map(AGY_PRESENCE.search, fd_targets(pid)) if m})
 
 
 def grok_session(pid: int) -> str | None:
     """Grok keeps the event log of the open session open under its home."""
     home = agent_home(pid, "GROK_HOME", "~/.grok").rstrip("/") + "/"
-    matches = {
-        m[1]
-        for target in fd_targets(pid)
-        if target.startswith(home)
-        for m in [GROK_EVENTS.search(target)]
-        if m
-    }
-    return next(iter(matches)) if len(matches) == 1 else None
+    matches = map(GROK_EVENTS.search, fd_targets(pid))
+    return get_only({m[1] for m in matches if m and m.string.startswith(home)})
 
 
 def copilot_session(pid: int) -> str | None:
     """Copilot holds session-state/<id>/inuse.<pid>.hold while the session is open."""
-    matches = {
-        m[1] for target in fd_targets(pid) for m in [COPILOT_HOLD.search(target)] if m and int(m[2]) == pid
-    }
-    return next(iter(matches)) if len(matches) == 1 else None
+    matches = map(COPILOT_HOLD.search, fd_targets(pid))
+    return get_only({m[1] for m in matches if m and int(m[2]) == pid})
 
 
 def pi_session(pid: int) -> str | None:
@@ -314,25 +296,20 @@ def pi_session(pid: int) -> str | None:
     return None
 
 
-def pi_record_dir() -> str | None:
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    return os.path.join(runtime, "omarchy-last-session", "pi") if runtime else None
-
-
 def read_pi_record(pid: int) -> str | None:
     """The ID the pi extension wrote for this process, when it is one."""
-    directory = pi_record_dir()
-    if directory is None:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
         return None
-    path = os.path.join(directory, str(pid))
+    path = os.path.join(runtime, "omarchy-last-session", "pi", str(pid))
     try:
         # A record older than the process belongs to an earlier process with this pid.
         started = process_start(pid)
         if started is None or os.stat(path).st_mtime < started - 1:
             return None
-        with open(path) as f:
+        with files.open_regular_file(path) as f:
             session = f.read().strip()
-    except OSError:
+    except (OSError, ValueError):
         return None
     return session if UUID.fullmatch(session) else None
 
@@ -388,7 +365,7 @@ def codex_thread(terminal_pid: int | None) -> str | None:
     """The conversation the terminal's Codex shows, from the nearest Codex process."""
     if terminal_pid is None:
         return None
-    pid = next((pid for pid in descendants(terminal_pid) if proc.read_comm(pid) == "codex"), None)
+    pid = proc.find_descendant(terminal_pid, {"codex"})
     return codex_session(pid) if pid is not None else None
 
 
@@ -410,20 +387,19 @@ def codex_session(pid: int) -> str | None:
         if rollout and target.startswith(home):
             rollouts[rollout[1]] = target
     saved = {thread: rollouts.get(thread) or find_codex_rollout(home, thread) for thread in locks or rollouts}
-    shown = {thread for thread, rollout in saved.items() if rollout and not is_codex_subagent(rollout)}
-    return next(iter(shown)) if len(shown) == 1 else None
+    return get_only({thread for thread, path in saved.items() if path and not is_codex_subagent(path)})
 
 
 def find_in_terminal(terminal_pid: int) -> tuple[int, list[str]] | None:
     """(pid, command that reopens its session) of the agent someone started in a terminal, or
     that opens a new one when it has none yet. The nearest one: an agent can run another as a tool."""
     finders = {**LIVE_FINDERS, "codex": codex_session}
-    pids = descendants(terminal_pid)
+    pids = list(proc.iter_descendants(terminal_pid))
     for pid in pids:
         for agent, finder in finders.items():
             session = finder(pid)
             if session:
-                return pid, [agent, *(arg.format(session) for arg in RESUME_ARGUMENTS[agent])]
+                return pid, [agent, *build_session_arguments(agent, session)]
     for pid in pids:
         name = name_interactive_agent(pid)
         if name:
@@ -448,12 +424,10 @@ def find_codex_rollout(home: str, thread: str) -> str | None:
     return paths[0] if len(paths) == 1 else None
 
 
-def is_codex_subagent(rollout: str | None) -> bool:
+def is_codex_subagent(rollout: str) -> bool:
     """A rollout whose session_meta names a parent thread or a sub-agent source."""
-    if not rollout:
-        return False
     try:
-        with open(rollout) as f:
+        with files.open_regular_file(rollout) as f:
             first: Any = json.loads(f.readline())
     except (OSError, ValueError):
         return False

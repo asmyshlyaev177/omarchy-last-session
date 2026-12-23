@@ -82,7 +82,8 @@ class NameProfile(ProfileCase):
     def test_a_state_that_names_no_profile_leaves_the_command(self):
         cmd = "brave --restore-last-session"
         self.assertEqual(self.name(), cmd)
-        for state in ({}, {"last_used": "Gone"}, {"last_used": "../Default"}, {"last_active_profiles": 3}):
+        states = [{"last_used": name} for name in ("Gone", "../Default", "..", ".", "")]
+        for state in ({}, {"last_active_profiles": 3}, *states):
             with self.subTest(state):
                 self.write_state(**state)
                 self.assertEqual(self.name(), cmd)
