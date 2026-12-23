@@ -57,7 +57,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     if launcher:
         return shlex.quote(launcher)
     if session_file:
-        return shlex.join([config.TERMINALS[cls][0], config.KITTY_SESSION_FLAG, session_file])
+        return shlex.join([config.TERMINALS[config.KITTY_CLASS][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
         return build_terminal_command(pid, cls)
     argv = fit_launch_flags(drop_per_run_args(unflatten_argv(read_relaunch_argv(pid))), cls)
@@ -129,8 +129,11 @@ def match_web_app(cls: str) -> re.Match[str] | None:
 
 
 def get_web_app_name(url: str) -> str:
-    parts = urllib.parse.urlsplit(url)
-    return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
+    except ValueError:
+        return ""
 
 
 def build_terminal_command(pid: int, cls: str) -> str:
@@ -283,11 +286,15 @@ def does_start(command: str, program: str) -> bool:
 
 
 def iter_desktop_entries() -> Iterator[tuple[str, dict[str, str]]]:
-    """(path, entry) for every launchable .desktop file, user directories first."""
+    """(path, entry) for every launchable .desktop file, user directories first. One there replaces
+    a later one of its name, as in the menu."""
+    seen: set[str] = set()
     for directory in config.DESKTOP_DIRS:
         for path in sorted(glob.glob(os.path.join(os.path.expanduser(directory), "*.desktop"))):
+            name = os.path.basename(path)
             entry = read_desktop_entry(path)
-            if entry.get("exec"):
+            if entry.get("exec") and name not in seen:
+                seen.add(name)
                 yield path, entry
 
 

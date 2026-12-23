@@ -467,9 +467,10 @@ def kitty_directories(listing):
 
 
 def name_panes(node, tab):
-    """The split tree, with pane ids replaced by the directory each pane is in:
+    """The split tree, with group ids replaced by the directory each pane is in:
     ids are assigned in the order panes open and say nothing across restarts."""
-    cwds = {window["id"]: window["cwd"] for window in tab["windows"]}
+    panes = {window["id"]: window["cwd"] for window in tab["windows"]}
+    cwds = {group["id"]: panes[group["windows"][0]] for group in tab["groups"]}
     if node is None or isinstance(node, int):
         return cwds.get(node)
     named = {side: name_panes(node[side], tab) for side in ("one", "two") if side in node}
@@ -708,6 +709,8 @@ class LiveRestore(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write("allow_remote_control socket-only\nlisten_on unix:@{}\n".format(KITTY_SOCKET))
+            # The first one is in use, and only splits has a tree to compare: kitty's own first is fat.
+            f.write("enabled_layouts splits,tall\n")
 
     def write_browser_pages(self):
         for name, html in BROWSER_PAGES.items():
@@ -1664,11 +1667,15 @@ class LiveRestore(unittest.TestCase):
         pid = c.open_window("kitty")["pid"]
         # Its window maps before it listens on its socket.
         wait_for(lambda: c.kitten(pid, "ls", check=False), "kitty to listen")
+        # An overlay takes a pane id and no group id, so the ids of later panes and groups differ.
+        overlay = c.kitten(pid, "launch", "--type=overlay").strip()
+        c.kitten(pid, "close-window", "--match", f"id:{overlay}")
         c.kitten(pid, "launch", "--type=window", "--location=vsplit", "--cwd=/usr")
         c.kitten(pid, "launch", "--type=window", "--location=hsplit", "--cwd=/var")
         c.kitten(pid, "launch", "--type=tab", "--tab-title=logs", "--cwd=/etc")
         before = kitty_shape(c.kitten(pid, "ls"))
         self.assertEqual(len(before[0]), 2, before)
+        self.assertIn("one", before[0][0][2], "the tab has no splits")
 
         saved = self.snapshot("shutdown", "state")
         kitty_windows = [w for w in saved["windows"] if w["class"] == "kitty"]

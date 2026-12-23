@@ -94,7 +94,8 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
     if argv[agent_start : agent_start + 2] == ["omarchy-agent", "--inline"]:
         # Older snapshots converted an unknown conversation into a global
         # --continue. Open the harness without that guess.
-        args = [arg for arg in argv[agent_start + 2 :] if arg != "--continue"]
+        # It starts itself this way, prompt and all, for a local model that is not running.
+        args = drop_options(argv[agent_start + 2 :], {"--continue": 0, "--prompt": 1})
         agent = "pi" if "--local-model" in args else option_value(args, "--agent") or ""
         # A window restored once keeps the session it moved to since.
         # The launcher refuses a session for the others, and the window would close.
@@ -123,7 +124,9 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         if session:
             resume.append(session)
     elif agent in DIRECT_SESSION_OPTIONS:
-        session = live_session(agent, pid) or option_value(args, SESSION_FLAGS[agent])
+        session = (
+            live_session(agent, pid) or option_value(args, SESSION_FLAGS[agent]) or option_value(args, "-r")
+        )
         resume = [argv[agent_start]] + drop_options(args, DIRECT_SESSION_OPTIONS[agent])
         if session:
             resume += build_session_arguments(agent, session)

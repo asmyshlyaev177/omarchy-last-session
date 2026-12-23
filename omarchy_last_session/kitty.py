@@ -3,7 +3,6 @@ instance's remote control on; without it there is nothing to read."""
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -11,7 +10,7 @@ import subprocess
 from collections.abc import Iterator
 from typing import TypedDict, Union
 
-from omarchy_last_session import agents, config, proc, relaunch
+from omarchy_last_session import agents, config, files, proc, relaunch
 
 LISTEN_ENV = "KITTY_LISTEN_ON"
 REMOTE_CONTROL = ["kitten", "@"]
@@ -52,8 +51,14 @@ class Pair(TypedDict, total=False):
     horizontal: bool
 
 
-# A pane id, or a pair of subtrees.
+# A pane's group id, or a pair of subtrees.
 SplitNode = Union[int, Pair]
+
+
+# A pane and the overlays on it, which take one place in the layout.
+class Group(TypedDict):
+    id: int
+    windows: list[int]
 
 
 class LayoutState(TypedDict, total=False):
@@ -71,6 +76,7 @@ class _TabKeys(TypedDict):
 
 
 class Tab(_TabKeys, total=False):
+    groups: list[Group]
     # Listed since kitty 0.47, so an older one reports none.
     title_overridden: bool
 
@@ -107,7 +113,7 @@ def read_layout(address: str) -> list[OSWindow] | None:
         )
         if done.returncode != 0:
             return None
-        layout: list[OSWindow] = json.loads(done.stdout)
+        layout: list[OSWindow] = files.parse_json(done.stdout)
         return layout
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -146,14 +152,17 @@ def render_tab(tab: Tab) -> list[str]:
 def render_panes(tab: Tab) -> list[str]:
     """Panes in an order that rebuilds the tab. The splits layout has a tree
     saying which pane to split; every other layout arranges its own."""
-    by_id = {window["id"]: window for window in tab.get("windows") or []}
+    panes = {window["id"]: window for window in tab.get("windows") or []}
+    # An overlay takes a pane id and no group id, so after one the two no longer agree.
+    groups = tab.get("groups") or [{"id": pane_id, "windows": [pane_id]} for pane_id in panes]
+    by_group = {group["id"]: panes[group["windows"][0]] for group in groups if group["windows"]}
     pairs = (tab.get("layout_state") or {}).get("pairs")
     if not pairs:
         return [render_launch(window, None) for window in tab.get("windows") or []]
-    lines = [render_launch(by_id[find_head(pairs)], None)]
+    lines = [render_launch(by_group[find_head(pairs)], None)]
     for anchor, horizontal, new in iter_splits(pairs):
-        lines.append(f"focus_matching_window var:{PANE_VAR}={anchor}")
-        lines.append(render_launch(by_id[new], "vsplit" if horizontal else "hsplit"))
+        lines.append(f"focus_matching_window var:{PANE_VAR}={by_group[anchor]['id']}")
+        lines.append(render_launch(by_group[new], "vsplit" if horizontal else "hsplit"))
     return lines
 
 

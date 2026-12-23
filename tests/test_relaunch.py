@@ -141,6 +141,18 @@ class DesktopLookup(DesktopDirCase):
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertEqual(relaunch.find_desktop_command("steam"), "/usr/bin/steam")
 
+    def test_an_entry_replaces_a_later_one_of_its_name(self):
+        """As in the menu: the user's may confine the app, and the app must not reach the package's."""
+        packaged = tempfile.TemporaryDirectory()
+        self.addCleanup(packaged.cleanup)
+        self.write_desktop("notes.desktop", "[Desktop Entry]\nExec=confined-notes\n")
+        Path(packaged.name, "notes.desktop").write_text(
+            "[Desktop Entry]\nExec=/opt/notes/notes\nStartupWMClass=other-notes\n"
+        )
+        with mock.patch.object(config, "DESKTOP_DIRS", (self.dir.name, packaged.name)):
+            self.assertEqual(relaunch.find_desktop_command("notes"), "confined-notes")
+            self.assertIsNone(relaunch.find_desktop_command("other-notes"))
+
     def test_an_entry_the_menu_shows_beats_a_hidden_one(self):
         """T3 Code writes a hidden entry for its links, without the Wayland flag its package adds."""
         self.write_desktop(
@@ -160,6 +172,12 @@ class RelaunchCommand(DesktopDirCase):
         cls = "chrome-127.0.0.1__game-vibes-Default"
         with mock.patch.object(relaunch.shutil, "which", return_value="/bin/omarchy-games-vibes-launch"):
             self.assertEqual(relaunch.build_relaunch_command(client(cls)), "/bin/omarchy-games-vibes-launch")
+
+    def test_a_web_app_of_a_browser_started_with_a_malformed_url_is_saved(self):
+        argv = ["/opt/chrome", "--app=http://[bad/"]
+        with pretend_runnable(), mock.patch.object(proc, "read_cmdline", return_value=argv):
+            cmd = relaunch.build_relaunch_command(client("chrome-example.com__-Default"))
+        self.assertIn("--app=https://example.com/", cmd)
 
     def test_a_class_in_launchers_is_saved_by_its_launcher(self):
         with (

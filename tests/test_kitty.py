@@ -122,6 +122,19 @@ class SplitTree(unittest.TestCase):
     def test_a_pair_holding_only_its_two_side_is_one_launch(self):
         self.assertEqual(self.render_panes({"two": 1}, 1), ["launch --var ols_pane=1 --cwd=/pane1"])
 
+    def test_panes_are_found_by_their_group_which_an_overlay_leaves_behind(self):
+        """Pane 2 was an overlay on pane 1, so the next pane is 3 in group 2. It stopped every save."""
+        listed = tab([pane(1), pane(3)], {"one": 1, "two": 2})
+        listed["groups"] = [{"id": 1, "windows": [1]}, {"id": 2, "windows": [3]}]
+        self.assertEqual(
+            [line for line in render([listed]) if "ols_pane" in line],
+            [
+                "launch --var ols_pane=1 --cwd=/home/alex",
+                "focus_matching_window var:ols_pane=1",
+                "launch --location=vsplit --var ols_pane=3 --cwd=/home/alex",
+            ],
+        )
+
     def test_a_pair_holding_no_pane_is_an_error(self):
         with self.assertRaises(ValueError):
             self.render_panes({"horizontal": False}, 1)

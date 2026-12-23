@@ -104,7 +104,7 @@ def set_exit_type_normal(path: str) -> bool:
         # Chromium writes the file for the user alone, and the rewrite does too, whatever mode it had.
         files.replace_file(path, json.dumps(prefs, ensure_ascii=False), 0o600)
         return True
-    except (OSError, ValueError, AttributeError) as e:
+    except (OSError, ValueError, AttributeError, RecursionError) as e:
         warn(f"could not mark {path} as cleanly exited: {e}")
         return False
 

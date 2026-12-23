@@ -107,6 +107,25 @@ class AgentResume(unittest.TestCase):
                 self.assertEqual(saved[-4:], ["omarchy-agent", "--inline", "--agent", agent])
                 self.assertNotIn("job", " ".join(saved))
 
+    def test_a_prompt_the_launcher_kept_for_itself_is_not_given_again(self):
+        """It runs itself in a terminal, prompt and all, for a local model that is not running."""
+        for model in ((), ("--local-model", "qwen")):
+            launcher = ("omarchy-agent", "--inline", *model)
+            for session in (None, GROK_ID):
+                with (
+                    self.subTest(model=model, session=session),
+                    mock.patch.object(agents, "live_session", return_value=session),
+                ):
+                    saved = agents.resume_command(self.terminal(*launcher, "--prompt", "job"), pid=42)
+                    resumed = ("--session", session) if session else ()
+                    self.assertEqual(saved, self.terminal(*launcher, *resumed))
+
+    def test_a_session_given_by_the_short_option_is_kept(self):
+        for agent, resume in (("grok", ["--resume", GROK_ID]), ("copilot", [f"--resume={GROK_ID}"])):
+            with self.subTest(agent):
+                saved = agents.resume_command(self.terminal(agent, "-r", GROK_ID))
+                self.assertEqual(shlex.split(saved)[-len(resume) - 1 :], [agent, *resume])
+
     def test_an_agent_that_cannot_resume_and_got_no_prompt_keeps_its_command(self):
         for args in (("crush", "--yolo"), ("kimi", "--yolo"), ("bash", "-c", "exec btop", "btop")):
             with self.subTest(args[0]):

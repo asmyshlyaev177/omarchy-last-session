@@ -38,6 +38,30 @@ class Save(StateDirCase):
         self.assertEqual(len([line for line in lines if "no-launcher-anywhere" in line]), 1)
         self.assertEqual(len([line for line in lines if "no-launcher-either" in line]), 1)
 
+    def test_a_window_that_cannot_be_read_does_not_keep_the_others_from_being_saved(self):
+        def build(window, session_file=None):
+            if window["class"] == "odd":
+                raise KeyError("--token=hunter2")
+            return "foot"
+
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=build),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            self.save_with([client("odd"), client("foot")])
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+        self.assertIn("could not save odd", out.getvalue())
+        self.assertNotIn("hunter2", out.getvalue())
+
+    def test_an_error_that_is_not_one_windows_keeps_the_last_snapshot(self):
+        self.write_session([{"class": "code"}])
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_with([client("foot")])
+        self.assertEqual(self.read_session(), [{"class": "code"}])
+
     def test_second_window_of_one_process_is_not_respawned(self):
         two = [
             client("brave-browser", pid=7, workspace={"id": 1, "name": "1"}),
@@ -376,6 +400,24 @@ class KittySessions(StateDirCase):
         self.addCleanup(os.umask, os.umask(0o000))
         self.save_kitty([client("kitty", pid=7)])
         self.assertEqual(mode_of(self.path_for(7)), 0o600)
+
+    def test_a_window_of_another_class_comes_back_with_its_kitty(self):
+        saved = self.save_kitty([client("notes", pid=7), client("kitty", pid=7)])
+        self.assertEqual(
+            [(w["cmd"], w["spawn"]) for w in saved],
+            [(f"kitty --session {self.path_for(7)}", True), (f"kitty --session {self.path_for(7)}", False)],
+        )
+
+    def test_a_kitty_whose_tabs_cannot_be_read_is_saved_without_them(self):
+        with (
+            mock.patch.object(kitty, "build_session_text", side_effect=KeyError(2)),
+            mock.patch.object(proc, "find_descendant", return_value=None),
+            mock.patch.object(proc, "read_cwd", return_value="/srv"),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            self.save_with([client("kitty", pid=7)])
+        self.assertEqual([w["cmd"] for w in self.read_session()], ["kitty -d /srv"])
+        self.assertIn("could not read the tabs of kitty 7", err.getvalue())
 
     def test_a_second_window_of_one_kitty_is_not_launched_again(self):
         two = [client("kitty", pid=7), client("kitty", pid=7)]

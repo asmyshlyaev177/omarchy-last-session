@@ -137,6 +137,15 @@ class MarkCleanExit(ProfileCase):
         self.assertFalse(marked)
         self.assertIn("nested too deep", warned)
 
+    def test_preferences_too_deep_to_write_are_left_and_reported(self):
+        """Python 3.14 reads some that it cannot write."""
+        path = self.write_prefs("Default", {"profile": {"exit_type": "Crashed"}})
+        with mock.patch.object(chromium.json, "dumps", side_effect=RecursionError("too deep")):
+            marked, warned = self.mark_quietly()
+        self.assertFalse(marked)
+        self.assertIn("too deep", warned)
+        self.assertEqual(self.read_prefs(path)["profile"]["exit_type"], "Crashed")
+
     def test_a_missing_profile_section_is_created(self):
         path = self.write_prefs("Default", {"other": 1})
         self.assertEqual(chromium.mark_clean_exit("brave-browser", "brave"), 1)

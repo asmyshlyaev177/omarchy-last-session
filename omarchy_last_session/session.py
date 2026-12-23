@@ -109,6 +109,10 @@ class SaveScheduler:
         return max(0.0, self.saved_at + config.SAVE_INTERVAL - now)
 
 
+# What an app can cause with something no code here expected. One window must not keep the others
+# from being saved. Not OSError: that can be Hyprland's or the disk's, and then nothing is saved.
+UNREADABLE = (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError)
+
 # Addresses of the windows the last snapshot could not save. The daemon saves every minute,
 # so each is named in the log once, until it closes or can be saved.
 _unsaved_named: set[str] = set()
@@ -127,16 +131,19 @@ def snapshot_windows() -> list[SavedWindow]:
         pid = client.get("pid", -1)
         if pid <= 0:
             continue
-        cmd = relaunch.build_relaunch_command(client, sessions.get(pid))
+        reason = "no replayable launcher"
+        try:
+            cmd = build_saved_command(client, sessions.get(pid))
+        except UNREADABLE as e:
+            # Its type alone: the message can quote the command line.
+            cmd, reason = None, f"{type(e).__name__} while reading it"
         if not cmd:
             address = client.get("address", "")
             unsaved.add(address)
             if address not in _unsaved_named:
                 workspace = hypr.format_workspace_selector(client["workspace"])
-                log(f"could not save {client['class']} on workspace {workspace}: no replayable launcher")
+                log(f"could not save {client['class']} on workspace {workspace}: {reason}")
             continue
-        if proc.is_host_process(pid):
-            cmd = chromium.name_profile(client["class"], cmd)
         once = does_launch_once(client, pid in sessions)
         spawn = pid not in launched or not once
         # Only a launch that brings back the whole process counts for it: a web
@@ -165,6 +172,11 @@ def snapshot_windows() -> list[SavedWindow]:
     return windows
 
 
+def build_saved_command(client: hypr.Client, session_file: str | None) -> str | None:
+    cmd = relaunch.build_relaunch_command(client, session_file)
+    return chromium.name_profile(client["class"], cmd) if cmd and proc.is_host_process(client["pid"]) else cmd
+
+
 def does_launch_once(client: hypr.Client, has_session_file: bool) -> bool:
     """Whether one launch of this process serves all of its windows. A kitty
     session file holds every OS window of its instance, so it counts."""
@@ -182,7 +194,11 @@ def write_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
     )
     # A sandboxed process can claim kitty's class and hand over a socket of its own.
     for pid in filter(proc.is_host_process, pids):
-        text = kitty.build_session_text(pid)
+        try:
+            text = kitty.build_session_text(pid)
+        except UNREADABLE as e:
+            warn(f"could not read the tabs of kitty {pid}: {type(e).__name__}")
+            continue
         if text:
             written[pid] = config.KITTY_SESSION_FILE.format(pid=pid)
             write_private(written[pid], text)
