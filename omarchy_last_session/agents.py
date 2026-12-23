@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, cast
 
-from omarchy_last_session import files, hypr, proc
+from omarchy_last_session import config, files, hypr, proc
 
 TITLE_SCRIPT = 'printf "\\033]2;%s\\007" "$1"; shift; exec "$@"'
 NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
@@ -161,6 +161,19 @@ def build_launcher_argv(agent: str, environment: list[str], session: str | None 
         if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
             argv.append("--account-home=" + arg.split("=", 1)[1])
     return argv
+
+
+def is_installer(argv: list[str]) -> bool:
+    """Whether this is the window that installs a missing agent, and then starts it with its prompt:
+    a shell's script with the installer as a word of its own, not inside a quoted prompt. Omarchy
+    runs it in bash, whatever shells the user has configured."""
+    for shell, flag, script in zip(argv, argv[1:], argv[2:]):
+        if os.path.basename(shell) in config.SHELLS | {"bash"} and flag == "-c":
+            try:
+                return INSTALLER in shlex.split(script)
+            except ValueError:
+                return INSTALLER in script
+    return False
 
 
 def find_prompted_agent(argv: list[str]) -> str | None:

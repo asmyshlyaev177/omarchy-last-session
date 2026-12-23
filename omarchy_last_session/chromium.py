@@ -17,6 +17,8 @@ from omarchy_last_session import config, files, hypr, log, proc, relaunch, warn
 
 USER_DATA_DIR_FLAG = "--user-data-dir="
 PROFILE_FLAG = "--profile-directory="
+# A directory Chromium names itself, as a web app's class has it.
+NUMBERED_PROFILE = re.compile(r"Profile_[0-9]+")
 # Chromium links this to "<hostname>-<pid>" of the browser that has the profile open, and a
 # crash leaves it behind.
 SINGLETON_LOCK = "SingletonLock"
@@ -51,13 +53,32 @@ def name_profile(cls: str, cmd: str) -> str:
     argv = split_command(cmd)
     web_app = relaunch.match_web_app(cls)
     if web_app:
-        # Its class ends in the profile's directory, with "_" for a space.
-        profile = web_app["profile"].replace("_", " ")
+        profile = find_web_app_profile(web_app["profile"], argv)
     else:
         profile = find_open_profile(get_user_data_dir(cls, argv)) if cls in config.CHROMIUM_BROWSERS else None
     if not argv or profile is None:
         return cmd
     return shlex.join([arg for arg in argv if not arg.startswith(PROFILE_FLAG)] + [PROFILE_FLAG + profile])
+
+
+def find_web_app_profile(name: str, argv: list[str]) -> str | None:
+    """The profile's directory, from the end of the window's class, which has "_" for a space and
+    for itself. The class does not say which browser it is, so a name of the user's own is looked
+    for in the directories of them all, and counts when only one fits."""
+    if "_" not in name or NUMBERED_PROFILE.fullmatch(name):
+        return name.replace("_", " ")
+    flagged = [arg[len(USER_DATA_DIR_FLAG) :] for arg in argv if arg.startswith(USER_DATA_DIR_FLAG)]
+    roots = flagged[-1:] or [
+        os.path.join(config.CONFIG_HOME, path) for path in config.CHROMIUM_BROWSERS.values()
+    ]
+    paths = [path for root in roots for path in glob.glob(os.path.join(glob.escape(root), "*", ""))]
+    found = {os.path.basename(os.path.dirname(path)) for path in paths}
+    fitting = [directory for directory in found if fold_name(directory) == fold_name(name)]
+    return fitting[0] if len(fitting) == 1 else None
+
+
+def fold_name(name: str) -> str:
+    return re.sub(r"\W", "_", name)
 
 
 def find_open_profile(user_data_dir: str | None) -> str | None:

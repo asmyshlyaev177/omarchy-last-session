@@ -183,8 +183,27 @@ class RelaunchCommand(DesktopDirCase):
         """It would install the agent and give it its prompt at every login."""
         script = "omarchy-show-logo; omarchy-install-ai-cli crush && omarchy-agent --prompt job"
         argv = ["/usr/bin/foot", "--app-id=org.omarchy.terminal", "-e", "bash", "-c", script]
-        with pretend_runnable(), mock.patch.object(proc, "read_cmdline", return_value=argv):
-            self.assertIsNone(relaunch.build_relaunch_command(client("org.omarchy.terminal")))
+        for shells in (config.SHELLS, frozenset({"fish"})):
+            with (
+                self.subTest(shells),
+                pretend_runnable(),
+                mock.patch.object(config, "SHELLS", shells),
+                mock.patch.object(proc, "read_cmdline", return_value=argv),
+            ):
+                self.assertIsNone(relaunch.build_relaunch_command(client("org.omarchy.terminal")))
+
+    def test_an_agent_asked_about_the_installer_is_saved(self):
+        for program in (
+            ["codex", "Explain omarchy-install-ai-cli"],
+            ["bash", "-c", "codex 'Explain omarchy-install-ai-cli'"],
+        ):
+            argv = ["/usr/bin/foot", "--app-id=org.omarchy.agent", "-e", *program]
+            with (
+                self.subTest(program),
+                pretend_runnable(),
+                mock.patch.object(proc, "read_cmdline", return_value=argv),
+            ):
+                self.assertIsNotNone(relaunch.build_relaunch_command(client("org.omarchy.agent")))
 
     def test_a_class_in_launchers_is_saved_by_its_launcher(self):
         with (

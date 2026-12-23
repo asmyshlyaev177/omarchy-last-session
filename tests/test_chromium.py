@@ -79,6 +79,25 @@ class NameProfile(ProfileCase):
             self.name("chrome-app.hey.com__-Profile_2", cmd), f"{cmd} '--profile-directory=Profile 2'"
         )
 
+    def test_a_web_app_profile_with_a_name_of_its_own_is_the_one_directory_that_fits(self):
+        """Its class has "_" for a space and for itself. A wrong guess made Chrome create a profile."""
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Work_Profile"
+        self.assertEqual(self.name(cls, cmd), cmd)
+        os.makedirs(os.path.join(self.user_data, "Work_Profile"))
+        self.assertEqual(self.name(cls, cmd), f"{cmd} --profile-directory=Work_Profile")
+        os.makedirs(os.path.join(self.user_data, "Work Profile"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+
+    def test_a_web_app_profile_is_looked_for_in_the_directory_of_its_launch(self):
+        os.makedirs(os.path.join(self.user_data, "Work_Profile"))
+        other = os.path.join(self.dir.name, "other")
+        os.makedirs(os.path.join(other, "Work Profile"))
+        cmd = f"chrome --user-data-dir={other}"
+        self.assertEqual(
+            self.name("chrome-app.hey.com__-Work_Profile", cmd), f"{cmd} '--profile-directory=Work Profile'"
+        )
+
     def test_a_state_nested_too_deep_leaves_the_command(self):
         self.write_state()
         with open(os.path.join(self.user_data, "Local State"), "w") as f:

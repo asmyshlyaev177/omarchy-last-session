@@ -25,12 +25,14 @@ def pair_arrivals(
     entries = [*pending, *closed]
     fits: list[tuple[Fit, str, int]] = []
     for address, client in arrivals.items():
-        live_argv = get_client_argv(client)
-        fits += [
-            (score_fit(entries[i], client, live_argv), address, i)
-            for i in find_candidates(entries, client)
-            if i < len(pending) or is_same_app(entries[i]["class"], client.get("class", ""))
-        ]
+        live_argv, cls = get_client_argv(client), client.get("class", "")
+        candidates = find_candidates(pending, client)
+        replaced = [i for i in find_candidates(closed, client) if is_same_app(closed[i]["class"], cls)]
+        if replaced:
+            # Rather its own app's closed entry than another app's that shares its program.
+            candidates = [i for i in candidates if is_same_app(pending[i]["class"], cls)]
+        candidates += [len(pending) + i for i in replaced]
+        fits += [(score_fit(entries[i], client, live_argv), address, i) for i in candidates]
     pairs: list[Pairing] = []
     paired_addresses: set[str] = set()
     paired_entries: set[int] = set()
@@ -43,7 +45,7 @@ def pair_arrivals(
     return pairs
 
 
-def find_candidates(pending: list[SavedWindow], client: hypr.Client) -> list[int]:
+def find_candidates(pending: Sequence[SavedWindow], client: hypr.Client) -> list[int]:
     """Indexes of the entries a window may be: of its class, or else of its program,
     since Chromium reports chromium-browser when relaunched from a command line. A web app's
     class names the app, and its program is the browser's, which every other one shares."""
