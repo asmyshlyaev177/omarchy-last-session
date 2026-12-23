@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from omarchy_last_session import config, proc, relaunch
@@ -340,9 +341,54 @@ class SandboxedWindows(DesktopDirCase):
         self.write_desktop(
             "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
         )
-        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
-            cmd = self.relaunch("com.t3tools.T3Code", ["/usr/lib/t3code/t3code", "--anything", "of-its-own"])
-        self.assertEqual(cmd, "t3code")
+        self.assertEqual(self.relaunch_restarted("exec {program} --ozone-platform=wayland"), "t3code")
+
+    def relaunch_restarted(self, script, starts=None):
+        """With `t3code` on PATH as a script, or as a link to the program named by starts."""
+        program = os.path.join(self.runtime.name, "lib", "t3code")
+        command = os.path.join(self.runtime.name, "bin", "t3code")
+        write_executable(program)
+        write_executable(command)
+        if starts:
+            os.remove(command)
+            os.symlink(os.path.join(self.runtime.name, starts), command)
+        else:
+            Path(command).write_text("#!/bin/sh\n" + script.format(program=program) + "\n")
+        with (
+            mock.patch.object(proc, "is_restarted_electron", return_value=True),
+            mock.patch.object(proc, "read_program", return_value=program),
+            mock.patch.object(relaunch.shutil, "which", side_effect={"t3code": command}.get),
+            mock.patch.object(proc, "read_cmdline", return_value=[program, "--anything", "of-its-own"]),
+        ):
+            return relaunch.build_relaunch_command(client("com.t3tools.T3Code", pid=2960649))
+
+    def test_a_restarted_electron_app_cannot_name_another_programs_entry(self):
+        """The class is its own to choose, and it may be confined by Landlock."""
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        self.assertEqual(self.relaunch_restarted("", starts="lib/t3code"), "t3code")
+        self.assertIsNone(self.relaunch_restarted("", starts="lib/other"))
+        for script in ("exec /usr/bin/other", "exec {program}-other", "exec /opt{program}"):
+            with self.subTest(script):
+                self.assertIsNone(self.relaunch_restarted(script))
+
+    def test_a_restarted_electron_app_cannot_name_a_launcher(self):
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        with mock.patch.dict(config.LAUNCHERS, {"com.t3tools.T3Code": "other"}):
+            self.assertIsNone(self.relaunch_restarted("exec {program}"))
+
+    def test_a_restarted_electron_app_whose_entry_cannot_be_read_or_run_is_dropped(self):
+        for command in ("", "'open", "nosuchprogram"):
+            with self.subTest(command):
+                self.assertFalse(relaunch.does_start(command, "/usr/lib/t3code/t3code"))
+        with (
+            mock.patch.object(relaunch.shutil, "which", return_value="/usr/bin/t3code"),
+            mock.patch("builtins.open", side_effect=PermissionError),
+        ):
+            self.assertFalse(relaunch.does_start("t3code", "/usr/lib/t3code/t3code"))
 
     def test_an_electron_app_that_restarted_itself_without_a_desktop_entry_is_dropped(self):
         with mock.patch.object(proc, "is_restarted_electron", return_value=True):

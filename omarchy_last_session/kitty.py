@@ -243,6 +243,6 @@ def is_named(item: Tab | Pane) -> bool:
 
 def is_one_line(text: str) -> bool:
     """Kitty reads a session file one directive per line, and a pane's title is
-    whatever ran in it printed, so text spanning lines is dropped."""
+    whatever ran in it printed, so text spanning lines is dropped. So is a path that is not UTF-8."""
     # Kitty splits with str.splitlines(), which also breaks at \v, \f, \x1c-\x1e, \x85 and \u2028.
-    return text.splitlines() == [text]
+    return text.splitlines() == [text] and not any("\ud800" <= char <= "\udfff" for char in text)

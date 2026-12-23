@@ -13,6 +13,9 @@ from typing import NamedTuple, Optional, TextIO, TypedDict
 
 from omarchy_last_session import chromium, config, files, hypr, kitty, log, proc, relaunch, warn
 
+# How Python hands over a path that is not UTF-8, which a launch file has to hold.
+PATH_ERRORS = "surrogateescape"
+
 # "class" is a keyword, so the functional form. Every key here has been written
 # since the first release.
 _SavedWindowKeys = TypedDict(
@@ -300,7 +303,7 @@ def create_private(prefix: str, suffix: str, text: str) -> str:
     ensure_private_state_dir()
     fd, path = tempfile.mkstemp(dir=config.STATE_DIR, prefix=prefix, suffix=suffix)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors=PATH_ERRORS) as f:
             f.write(text)
     except BaseException:
         os.unlink(path)
@@ -333,10 +336,10 @@ def flock_private(path: str, operation: int) -> int:
     return fd
 
 
-def open_private(path: str) -> TextIO:
+def open_private(path: str, errors: str = "strict") -> TextIO:
     """Opens a state file for reading, repairing one left readable by others."""
     ensure_private_state_dir()
-    f = files.open_regular_file(path)
+    f = files.open_regular_file(path, errors)
     if os.fstat(f.fileno()).st_mode & 0o077:
         os.fchmod(f.fileno(), 0o600)
     return f

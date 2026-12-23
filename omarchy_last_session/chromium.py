@@ -67,7 +67,7 @@ def find_open_profile(user_data_dir: str | None) -> str | None:
         return None
     try:
         with files.open_regular_file(os.path.join(user_data_dir, "Local State")) as f:
-            state: dict[str, Any] = json.load(f)["profile"]
+            state: dict[str, Any] = files.parse_json(f.read())["profile"]
         opened: list[Any] = state.get("last_active_profiles") or []
         last: Any = state.get("last_used")
         profile: Any = last if last in opened or not opened else opened[0]
@@ -96,7 +96,7 @@ def get_user_data_dir(cls: str, argv: list[str]) -> str | None:
 def set_exit_type_normal(path: str) -> bool:
     try:
         with files.open_regular_file(path) as f:
-            prefs: dict[str, Any] = json.load(f)
+            prefs: dict[str, Any] = files.parse_json(f.read())
         profile = prefs.setdefault("profile", {})
         if profile.get("exit_type") == "Normal":
             return False

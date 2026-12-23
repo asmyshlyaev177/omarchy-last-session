@@ -33,6 +33,8 @@ INSTALLED_APP_CLASS = re.compile(
 # Runs a program, then the shell named first. Both are arguments and never part of the script, so
 # no shell reads a file name as code: fish and sh disagree on a backslash in quotes.
 THEN_PROMPT = '"$@"; exec "$0"'
+# A package's launch script is far shorter; a program is not read to its end.
+MAX_SCRIPT_SIZE = 65536
 
 
 def find_launcher(cls: str) -> str | None:
@@ -49,8 +51,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     if not proc.is_host_process(pid):
         cmd = sandbox.build_sandbox_command(pid)
         if cmd is None and proc.is_restarted_electron(pid):
-            # Only what the app menu would start, with nothing from the process's command line.
-            cmd = find_desktop_command(cls)
+            cmd = find_own_desktop_command(pid, cls)
         return cmd
     launcher = find_launcher(cls)
     if launcher:
@@ -250,6 +251,35 @@ def find_desktop_command(cls: str) -> str | None:
         elif by_program is None and wanted == get_desktop_entry_program(entry):
             by_program = entry["exec"]
     return hidden or by_program
+
+
+def find_own_desktop_command(pid: int, cls: str) -> str | None:
+    """What the app menu starts for this class, when that is the program pid runs. The class is the
+    app's to choose, and so is a launcher's, so neither may name another program."""
+    program = proc.read_program(pid)
+    command = find_desktop_command(cls)
+    if program is None or command is None or cls in config.LAUNCHERS:
+        return None
+    return command if does_start(command, program) else None
+
+
+def does_start(command: str, program: str) -> bool:
+    """Whether command runs program, itself or as a script that names its full path."""
+    try:
+        started = shutil.which(shlex.split(command)[0])
+    except (ValueError, IndexError):
+        return False
+    if started is None:
+        return False
+    if os.path.realpath(started) == program:
+        return True
+    try:
+        with open(started, "rb") as f:
+            script = f.read(MAX_SCRIPT_SIZE)
+    except OSError:
+        return False
+    names_it = rb"(?<![\w./-])" + re.escape(os.fsencode(program)) + rb"(?![\w./-])"
+    return script.startswith(b"#!") and re.search(names_it, script) is not None
 
 
 def iter_desktop_entries() -> Iterator[tuple[str, dict[str, str]]]:

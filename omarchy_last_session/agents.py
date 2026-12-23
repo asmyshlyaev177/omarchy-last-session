@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import glob
-import json
 import os
 import re
 import shlex
@@ -27,6 +26,21 @@ RESUMABLE = {"agy", "claude", "codex", "copilot", "grok", "kilo", "opencode", "p
 DIRECT_SESSION_OPTIONS: dict[str, dict[str, int | str]] = {
     "copilot": {"--resume": "?", "-r": "?", "--continue": 0, "--interactive": 1, "-i": 1},
     "grok": {"--resume": "?", "-r": "?", "--continue": 0, "-c": 0, "--session-id": 1, "-s": 1, "--fork": "?"},
+}
+# How Omarchy hands a starting prompt to each agent it cannot resume, by the program it runs
+# (omarchy-agent, 4.6.2). Amp's comes through a pipe.
+PROMPT_OPTIONS = {
+    "crush": ("crush", "run"),
+    "cursor-agent": ("cursor-agent", "--"),
+    "devin": ("devin", "--"),
+    "hermes": ("hermes", "--query"),
+    "kimi": ("kimi", "--prompt"),
+    "mcode": ("mcode", "--"),
+    "muse": ("muse", "--"),
+    "omarchy-launch-openclaw": ("openclaw", "--message"),
+    "omp": ("omp", "--"),
+    "ori": ("ori", "--prompt"),
+    "qwen": ("qwen", "--prompt-interactive"),
 }
 # Omarchy's provider name for a model served on this machine.
 LOCAL_PROVIDER = "omarchy-local"
@@ -88,6 +102,9 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         if session:
             args = drop_options(args, {"--session": 1}) + ["--session", session]
         return shlex.join(argv[: agent_start + 2] + args)
+    prompted = find_prompted_agent(argv[agent_start:])
+    if prompted:
+        return shlex.join(argv[:agent_start] + build_launcher_argv(prompted, argv[start:agent_start]))
     agent = os.path.basename(argv[agent_start])
     if agent not in RESUMABLE or argv[agent_start] not in {agent, NATIVE_CODEX}:
         return command
@@ -107,10 +124,9 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
             resume.append(session)
     elif agent in DIRECT_SESSION_OPTIONS:
         session = live_session(agent, pid) or option_value(args, SESSION_FLAGS[agent])
-        if not session:
-            return command
-        kept = drop_options(args, DIRECT_SESSION_OPTIONS[agent])
-        resume = [argv[agent_start]] + kept + build_session_arguments(agent, session)
+        resume = [argv[agent_start]] + drop_options(args, DIRECT_SESSION_OPTIONS[agent])
+        if session:
+            resume += build_session_arguments(agent, session)
     elif agent == "pi" and any(option in args for option in PI_MODEL_OPTIONS):
         session = live_session(agent, pid) or option_value(args, "--session")
         provider, model = option_value(args, "--provider"), option_value(args, "--model")
@@ -127,13 +143,26 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
             resume += ["--session", session]
     else:
         session = live_session(agent, pid) or option_value(args, SESSION_FLAGS[agent])
-        resume = ["omarchy-agent", "--inline", "--agent", agent]
-        if session:
-            resume += ["--session", session]
-        for arg in argv[start:agent_start]:
-            if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
-                resume.append("--account-home=" + arg.split("=", 1)[1])
+        resume = build_launcher_argv(agent, argv[start:agent_start], session)
     return shlex.join(argv[:agent_start] + resume)
+
+
+def build_launcher_argv(agent: str, environment: list[str], session: str | None = None) -> list[str]:
+    argv = ["omarchy-agent", "--inline", "--agent", agent]
+    if session:
+        argv += ["--session", session]
+    for arg in environment:
+        if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
+            argv.append("--account-home=" + arg.split("=", 1)[1])
+    return argv
+
+
+def find_prompted_agent(argv: list[str]) -> str | None:
+    """The agent Omarchy started with a prompt and cannot resume, which would do the job again."""
+    if argv[:2] == ["bash", "-c"] and argv[3:4] == ["amp"]:
+        return "amp"
+    agent, option = PROMPT_OPTIONS.get(argv[0], (None, ""))
+    return agent if any(arg == option or arg.startswith(option + "=") for arg in argv[1:]) else None
 
 
 def build_session_arguments(agent: str, session: str) -> list[str]:
@@ -209,7 +238,7 @@ def claude_session(pid: int) -> str | None:
     home = agent_home(pid, "CLAUDE_CONFIG_DIR", "~/.claude")
     try:
         with files.open_regular_file(os.path.join(home, "sessions", f"{pid}.json")) as f:
-            record: Any = json.load(f)
+            record: Any = files.parse_json(f.read())
     except (OSError, ValueError):
         return None
     if not isinstance(record, dict):
@@ -464,7 +493,7 @@ def is_users_thread(rollout: str) -> bool:
     source, and for one that cannot be opened, such as a deleted one: it cannot be resumed."""
     try:
         with files.open_regular_file(rollout) as f:
-            first: Any = json.loads(f.readline())
+            first: Any = files.parse_json(f.readline())
     except OSError:
         return False
     except ValueError:

@@ -255,6 +255,10 @@ class UntrustedText(unittest.TestCase):
         line = render([tab([pane(1, "/tmp/ok\nlaunch rm -rf /")])])[-1]
         self.assertEqual(line, "launch --var ols_pane=1")
 
+    def test_a_directory_that_is_not_utf8_is_dropped(self):
+        line = render([tab([pane(1, "/tmp/bad\udcff")])])[-1]
+        self.assertEqual(line, "launch --var ols_pane=1")
+
     def test_text_holding_any_line_break_kitty_splits_on_is_dropped(self):
         """Kitty splits the file with str.splitlines(), which breaks at more than \\n and \\r."""
         for brk in ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):

@@ -93,7 +93,7 @@ def take_launch_file(path: str) -> str:
     is_launch_file = name.startswith(LAUNCH_PREFIX) and name.endswith(LAUNCH_SUFFIX)
     if os.path.dirname(os.path.abspath(path)) != config.STATE_DIR or not is_launch_file:
         raise ValueError(f"{path} is not a launch file")
-    with session.open_private(path) as f:
+    with session.open_private(path, session.PATH_ERRORS) as f:
         command = f.read()
     os.unlink(path)
     return command

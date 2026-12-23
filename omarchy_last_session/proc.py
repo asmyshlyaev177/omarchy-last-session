@@ -58,7 +58,8 @@ def read_environ(pid: int) -> dict[str, str]:
 
 def read_comm(pid: int) -> str | None:
     try:
-        with open(f"{PROC_ROOT}/{pid}/comm") as f:
+        # Any bytes, and the kernel cuts a name at 15 of them, even inside a character.
+        with open(f"{PROC_ROOT}/{pid}/comm", encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except OSError:
         return None
@@ -176,7 +177,7 @@ def read_namespace_inode(pid: int, kind: str) -> int | None:
 def read_cgroup(pid: int) -> str | None:
     """The process's cgroup v2 path, from the "0::" line of /proc/PID/cgroup."""
     try:
-        with open(f"{PROC_ROOT}/{pid}/cgroup") as f:
+        with open(f"{PROC_ROOT}/{pid}/cgroup", encoding="utf-8", errors="replace") as f:
             paths = [line.strip()[len("0::") :] for line in f if line.startswith("0::")]
     except OSError:
         return None
@@ -186,7 +187,7 @@ def read_cgroup(pid: int) -> str | None:
 def read_status(pid: int) -> dict[str, str] | None:
     """/proc/PID/status, by field name."""
     try:
-        with open(f"{PROC_ROOT}/{pid}/status") as f:
+        with open(f"{PROC_ROOT}/{pid}/status", encoding="utf-8", errors="replace") as f:
             return dict(line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line)
     except OSError:
         return None
@@ -197,14 +198,22 @@ def is_unconfined_by_flags(status: dict[str, str]) -> bool:
     return all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
 
 
-def is_electron(pid: int) -> bool:
-    """Whether the program pid runs is Electron, bundled with its app or shared: the kernel names
-    the program, and Electron keeps its app, or the default one, as an .asar in resources beside it."""
+def read_program(pid: int) -> str | None:
+    """The program file pid runs, which the kernel names, also once an update has replaced it."""
     try:
-        program = os.readlink(f"{PROC_ROOT}/{pid}/exe")
+        return os.readlink(f"{PROC_ROOT}/{pid}/exe").removesuffix(" (deleted)")
     except OSError:
+        return None
+
+
+def is_bundled_electron(pid: int) -> bool:
+    """Whether pid runs an Electron of its app's own, which keeps the app as an .asar in resources
+    beside it. One that many apps share has only the default app there, and does not say whose it is."""
+    program = read_program(pid)
+    if program is None:
         return False
-    return bool(glob.glob(os.path.join(glob.escape(os.path.dirname(program)), "resources", "*.asar")))
+    bundled = glob.glob(os.path.join(glob.escape(os.path.dirname(program)), "resources", "*.asar"))
+    return any(os.path.basename(path) != "default_app.asar" for path in bundled)
 
 
 def get_credentials(status: dict[str, str]) -> tuple[str | None, ...] | None:
@@ -240,7 +249,7 @@ def is_restarted_electron(pid: int) -> bool:
     status = read_status(pid)
     if status is None or status.get("NoNewPrivs") != "1" or status.get("Seccomp") != "0":
         return False
-    return is_like_compositor(pid, status) and is_electron(pid)
+    return is_like_compositor(pid, status) and is_bundled_electron(pid)
 
 
 def is_like_compositor(pid: int, status: dict[str, str]) -> bool:

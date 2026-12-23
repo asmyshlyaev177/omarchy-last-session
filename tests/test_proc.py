@@ -235,6 +235,22 @@ class IsHostProcess(FakeProc):
         """Landlock rules do not show in /proc at all."""
         self.assertFalse(self.check({"NoNewPrivs": 1}, {"NoNewPrivs": 1}))
 
+    def test_a_name_that_is_not_utf8_is_read(self):
+        """The kernel cuts one at 15 bytes, even inside a character, and one such stopped every save."""
+        self.make(self.OWN)
+        self.make(self.THEIRS)
+        directory = os.path.join(self.root.name, str(self.THEIRS))
+        for name in ("comm", "status"):
+            path = os.path.join(directory, name)
+            old = b""
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    old = f.read()
+            with open(path, "wb") as f:
+                f.write((b"Name:\t" if name == "status" else b"") + b"caf\xc3\n" + old)
+        self.assertEqual(proc.read_comm(self.THEIRS), "caf\ufffd")
+        self.assertTrue(proc.is_host_process(self.THEIRS))
+
     def restarted(self, asar="app.asar", **theirs):
         shutil.rmtree(os.path.join(self.root.name, str(self.THEIRS)), ignore_errors=True)
         self.make(self.OWN)
@@ -250,8 +266,16 @@ class IsHostProcess(FakeProc):
         self.assertTrue(self.restarted())
         self.assertFalse(proc.is_host_process(self.THEIRS))
 
-    def test_an_app_on_a_shared_electron_restarted_itself_too(self):
-        self.assertTrue(self.restarted(asar="default_app.asar"))
+    def test_a_program_that_an_update_replaced_keeps_its_name(self):
+        self.assertTrue(self.restarted())
+        link = os.path.join(self.root.name, str(self.THEIRS), "exe")
+        program = os.readlink(link)
+        os.remove(link)
+        os.symlink(program + " (deleted)", link)
+        self.assertEqual(proc.read_program(self.THEIRS), program)
+
+    def test_an_app_on_a_shared_electron_is_not_told_from_another(self):
+        self.assertFalse(self.restarted(asar="default_app.asar"))
 
     def test_another_program_with_no_new_privs_did_not(self):
         self.assertFalse(self.restarted(asar=None))

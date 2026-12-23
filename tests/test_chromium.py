@@ -79,6 +79,12 @@ class NameProfile(ProfileCase):
             self.name("chrome-app.hey.com__-Profile_2", cmd), f"{cmd} '--profile-directory=Profile 2'"
         )
 
+    def test_a_state_nested_too_deep_leaves_the_command(self):
+        self.write_state()
+        with open(os.path.join(self.user_data, "Local State"), "w") as f:
+            f.write("[" * 200_000)
+        self.assertEqual(self.name(), "brave --restore-last-session")
+
     def test_a_state_that_names_no_profile_leaves_the_command(self):
         cmd = "brave --restore-last-session"
         self.assertEqual(self.name(), cmd)
@@ -122,6 +128,14 @@ class MarkCleanExit(ProfileCase):
 
     def test_a_browser_never_run_is_a_no_op(self):
         self.assertEqual(chromium.mark_clean_exit("chromium", "chromium"), 0)
+
+    def test_preferences_nested_too_deep_are_left_and_reported(self):
+        path = self.write_prefs("Default", {})
+        with open(path, "w") as f:
+            f.write("[" * 200_000)
+        marked, warned = self.mark_quietly()
+        self.assertFalse(marked)
+        self.assertIn("nested too deep", warned)
 
     def test_a_missing_profile_section_is_created(self):
         path = self.write_prefs("Default", {"other": 1})

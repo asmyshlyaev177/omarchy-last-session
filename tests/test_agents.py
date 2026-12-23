@@ -78,6 +78,40 @@ class AgentResume(unittest.TestCase):
         command = self.terminal("grok")
         self.assertEqual(agents.resume_command(command), command)
 
+    def test_a_starting_prompt_is_not_given_again_without_a_session(self):
+        for args, kept in (
+            (("grok", "--permission-mode", "bypassPermissions", "--", "job"), 3),
+            (("copilot", "--allow-all", "--interactive", "job"), 2),
+        ):
+            with self.subTest(args[0]):
+                self.assertEqual(agents.resume_command(self.terminal(*args)), self.terminal(*args[:kept]))
+
+    def test_an_agent_that_cannot_resume_reopens_without_its_starting_prompt(self):
+        pipe = 'printf "%s\\n" "$1" | exec "$0" --dangerously-allow-all'
+        for agent, args in (
+            ("amp", ("bash", "-c", pipe, "amp", "job")),
+            ("crush", ("crush", "run", "job")),
+            ("cursor-agent", ("cursor-agent", "--yolo", "--trust", "agent", "--", "job")),
+            ("devin", ("devin", "--permission-mode", "dangerous", "--", "job")),
+            ("hermes", ("env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query=job")),
+            ("kimi", ("kimi", "--prompt", "job")),
+            ("mcode", ("mcode", "--", "job")),
+            ("muse", ("muse", "--approval-mode", "never", "--", "job")),
+            ("omp", ("omp", "--auto-approve", "--", "job")),
+            ("openclaw", ("omarchy-launch-openclaw", "--tui", "--message", "job")),
+            ("ori", ("ori", "code", "--interactive", "--prompt", "job")),
+            ("qwen", ("qwen", "--yolo", "--prompt-interactive=job")),
+        ):
+            with self.subTest(agent):
+                saved = shlex.split(agents.resume_command(self.terminal(*args)))
+                self.assertEqual(saved[-4:], ["omarchy-agent", "--inline", "--agent", agent])
+                self.assertNotIn("job", " ".join(saved))
+
+    def test_an_agent_that_cannot_resume_and_got_no_prompt_keeps_its_command(self):
+        for args in (("crush", "--yolo"), ("kimi", "--yolo"), ("bash", "-c", "exec btop", "btop")):
+            with self.subTest(args[0]):
+                self.assertEqual(agents.resume_command(self.terminal(*args)), self.terminal(*args))
+
     def test_grok_resumes_its_live_session_and_keeps_its_account(self):
         command = self.terminal(
             "env",
