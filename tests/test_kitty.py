@@ -9,12 +9,13 @@ are what kitty actually does, not what its documentation suggests.
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
 from unittest import mock
 
-from omarchy_last_session import kitty, proc
+from omarchy_last_session import kitty, proc, relaunch
 from tests.helpers import pretend_host_process
 
 
@@ -195,6 +196,30 @@ class PaneContents(unittest.TestCase):
     def test_a_pane_the_user_titled_keeps_its_title(self):
         line = render([tab([pane(1, title="server", named=True)])])[-1]
         self.assertIn("--title=server", line)
+
+
+class AgentInAPane(unittest.TestCase):
+    def render(self, pid, tree, comms, argvs, is_host=True):
+        reported = {**pane(1, "/repo"), "pid": pid}
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=is_host),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=comms.get),
+            mock.patch.object(relaunch, "is_runnable", return_value=True),
+        ):
+            return shlex.split(render([tab([reported])], cmdlines=argvs)[-1])
+
+    def test_one_typed_at_a_prompt_comes_back_and_leaves_the_prompt(self):
+        argv = self.render(50, {50: [51]}, {50: "bash", 51: "opencode"}, {50: ["bash"], 51: ["opencode"]})
+        self.assertEqual(argv[-6:], ["--cwd=/repo", "sh", "-c", relaunch.THEN_PROMPT, "bash", "opencode"])
+
+    def test_one_the_pane_was_opened_with_is_started_directly(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
+        self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
+
+    def test_a_sandboxed_one_is_not_started_on_the_host(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_host=False)
+        self.assertEqual(argv[-1], "--cwd=/repo")
 
 
 class UntrustedText(unittest.TestCase):

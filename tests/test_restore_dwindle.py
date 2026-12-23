@@ -43,8 +43,9 @@ class BuildTree(unittest.TestCase):
         self.assertEqual(sorted(dwindle.list_tiles(tree)), sorted(DESKTOP))
         self.assertEqual((tree.axis, tree.first), (0, "claude"))
         self.assertAlmostEqual(tree.ratio, 1, places=1)
-        self.assertEqual(tree.second.axis, 0)
-        self.assertEqual(set(dwindle.list_tiles(tree.second.first)), {"codex", "agy", "shell", "hey"})
+        # Rows or columns would both do; the area is taller than wide, so Dwindle keeps rows.
+        self.assertEqual(tree.second.axis, 1)
+        self.assertEqual(set(dwindle.list_tiles(tree.second.second)), {"shell", "hey", "basecamp"})
 
     def test_a_grid_in_a_corner_has_its_splits(self):
         tree = dwindle.build_tree(boxes(GRID_DESKTOP), 2)
@@ -73,6 +74,27 @@ class BuildTree(unittest.TestCase):
         )
         self.assertEqual((tree.axis, dwindle.list_tiles(tree)), (0, ["a", "b", "c", "d"]))
 
+    def test_a_grid_is_split_the_way_dwindle_would(self):
+        """Without preserve_split Dwindle turned the other way round, which swapped two corners."""
+        for width, height, axis in ((150, 100, 0), (100, 150, 1)):
+            with self.subTest(width=width):
+                grid = {
+                    f"{x}{y}": (x * width, y * height, (x + 1) * width, (y + 1) * height)
+                    for x in (0, 1)
+                    for y in (0, 1)
+                }
+                self.assertEqual(dwindle.build_tree(grid).axis, axis)
+
+    def test_columns_are_split_so_that_dwindle_keeps_every_split(self):
+        """The even split comes first, but leaves two columns in an area Dwindle would stack."""
+        columns = {"a": (0, 0, 60, 90), "b": (60, 0, 110, 90), "c": (110, 0, 200, 90)}
+        tree = dwindle.build_tree(columns)
+        self.assertEqual((tree.axis, dwindle.list_tiles(tree.first), tree.second), (0, ["a", "b"], "c"))
+
+    def test_many_equal_columns_are_split_at_once(self):
+        columns = {str(x): (x * 10, 0, x * 10 + 10, 100) for x in range(40)}
+        self.assertEqual(dwindle.list_tiles(dwindle.build_tree(columns)), list(columns))
+
     def test_tabs_of_a_group_are_one_tile(self):
         self.assertEqual(dwindle.build_tree({"tab": (0, 0, 9, 9), "other tab": (0, 0, 9, 9)}), "tab")
 
@@ -91,7 +113,7 @@ class BuildTree(unittest.TestCase):
         tree = dwindle.build_tree(boxes(DESKTOP), 2)
         kept = dwindle.keep_tiles(tree, set(DESKTOP) - {"claude", "grok"})
         self.assertEqual(
-            kept, tree.second._replace(second=dwindle.keep_tiles(tree.second.second, set(DESKTOP) - {"grok"}))
+            kept, tree.second._replace(first=dwindle.keep_tiles(tree.second.first, set(DESKTOP) - {"grok"}))
         )
         self.assertIsNone(dwindle.keep_tiles(tree, set()))
 
@@ -190,3 +212,22 @@ class Restore(unittest.TestCase):
         request, after = self.restore(saved, self.pair(saved), live)
         self.assertIn("fullscreen_state({ internal = 0", request)
         self.assertIn("mode = 'fullscreen', action = 'set', window = 'address:film'", after)
+
+    def test_a_fullscreen_window_nobody_saved_stays_fullscreen(self):
+        places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        saved = self.desktop(places)
+        live = self.windows({"right": places["left"], "left": places["right"]})
+        live += self.windows({"film": (0, 0, 300, 300)}, fullscreen=1)
+        request, after = self.restore(saved, self.pair(saved), live)
+        self.assertIn("fullscreen_state({ internal = 0", request)
+        self.assertIn("mode = 'maximized', action = 'set', window = 'address:film'", after)
+
+    def test_a_group_keeps_its_place_when_its_shown_tab_did_not_come_back(self):
+        places = {"left": (0, 0, 100, 100), "tab": (110, 0, 100, 100), "right": (220, 0, 100, 100)}
+        saved = self.desktop(places)
+        saved[1]["group"] = 0
+        shown = {**self.desktop({"shown": places["tab"]})[0], "group": 0, "shown_in_group": True}
+        live = self.windows({"left": places["right"], "tab": places["left"], "right": places["tab"]})
+        (request,) = self.restore([*saved, shown], self.pair(saved), live)
+        # Split from its neighbours, not set down last like a window nobody saved.
+        self.assertEqual(request.count("preselect r"), 2)

@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Iterator
 from typing import TypedDict, Union
 
-from omarchy_last_session import config, proc, relaunch
+from omarchy_last_session import agents, config, proc, relaunch
 
 LISTEN_ENV = "KITTY_LISTEN_ON"
 REMOTE_CONTROL = ["kitten", "@"]
@@ -39,6 +39,8 @@ class _PaneKeys(TypedDict):
 
 
 class Pane(_PaneKeys, total=False):
+    # What the pane was opened with: its shell, or a program.
+    pid: int
     # Listed since kitty 0.47, so an older one reports none.
     title_overridden: bool
 
@@ -208,13 +210,23 @@ def render_active_tab(tabs: list[Tab]) -> list[str]:
 
 
 def build_program_argv(window: Pane) -> list[str]:
-    """The TUI a pane is running. A pane at a prompt is left to kitty, which
+    """The TUI or agent a pane is running. A pane at a prompt is left to kitty, which
     opens the user's shell in its directory."""
     for process in window.get("foreground_processes") or []:
         argv = read_host_program(process.get("pid"))
         if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS:
             return argv if all(is_one_line(arg) for arg in argv) else []
-    return []
+    return build_agent_argv(window.get("pid"))
+
+
+def build_agent_argv(pid: int | None) -> list[str]:
+    if pid is None or not proc.is_host_process(pid):
+        return []
+    agent = agents.find_nearest([pid, *proc.iter_descendants(pid)])
+    if agent is None or not relaunch.is_runnable(agent[1][0]):
+        return []
+    is_shell = proc.read_comm(pid) in config.SHELLS
+    return relaunch.add_prompt(pid if is_shell else None, *agent)
 
 
 def read_host_program(pid: int | None) -> list[str]:

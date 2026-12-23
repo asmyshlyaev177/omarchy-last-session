@@ -319,6 +319,23 @@ class LiveSessions(unittest.TestCase):
         self.process(13, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.13.hold"])
         self.assertEqual(agents.find_in_terminal(10), (12, ["agy", "--conversation", AGY_ID]))
 
+    def test_the_session_of_an_agents_tool_is_not_taken_for_its_own(self):
+        """OpenCode's own session cannot be read, and the one it ran as a tool can."""
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash", children=[12])
+        self.process(12, "opencode", argv=["opencode"], children=[13])
+        self.process(13, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], argv=["agy"])
+        self.assertEqual(agents.find_in_terminal(10), (12, ["opencode"]))
+
+    def test_a_launchers_child_has_the_session(self):
+        """Codex installed by npm: node runs its launcher, which runs the binary."""
+        home = self.home / ".codex"
+        rollout = f"{home}/sessions/2026/12/20/rollout-2026-12-20T15-00-00-{GROK_ID}.jsonl"
+        self.process(10, "foot", children=[11])
+        self.process(11, "node", argv=["node", "/usr/bin/codex"], children=[12])
+        self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)}, argv=["codex"])
+        self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
+
     def test_codex_started_by_hand_is_found_below_the_terminals_shell(self):
         home = self.home / ".codex"
         rollout = f"{home}/sessions/2026/12/20/rollout-2026-12-20T15-00-00-{GROK_ID}.jsonl"

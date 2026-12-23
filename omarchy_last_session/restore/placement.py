@@ -57,7 +57,7 @@ def place_window(win: SavedWindow, address: str, origins: hypr.Origins, floating
         place_on_workspace(win, target, origins, floating)
 
 
-def apply_fullscreen(win: SavedWindow, target: str) -> None:
+def apply_fullscreen(win: SavedWindow | hypr.Client, target: str) -> None:
     fullscreen = win.get("fullscreen", 0)
     if fullscreen:
         mode = "fullscreen" if fullscreen & 2 else "maximized"

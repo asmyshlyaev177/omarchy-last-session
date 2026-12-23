@@ -124,6 +124,10 @@ def find_web_app_url(cls: str, argv: list[str]) -> str | None:
     return f"https://{host}/{path.replace('_', '/')}"
 
 
+def is_web_app_class(cls: str) -> bool:
+    return bool(WEB_APP_CLASS.match(cls) or INSTALLED_APP_CLASS.match(cls))
+
+
 def get_web_app_name(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
     return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
@@ -146,19 +150,23 @@ def build_terminal_command(pid: int, cls: str) -> str:
 
 
 def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
-    """The terminal running the program. One started at a prompt gets its shell back when it
-    exits, so a program that fails at restore leaves its window, and the layout, in place."""
     binary, cwd_flag, exec_flag = config.TERMINALS[cls]
-    shell = proc.find_descendant(terminal_pid, config.SHELLS)
+    program = add_prompt(proc.find_descendant(terminal_pid, config.SHELLS), program_pid, program)
+    terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
+    return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
+
+
+def add_prompt(shell: int | None, program_pid: int, program: list[str]) -> list[str]:
+    """The program, and then the shell whose prompt it was started at, so one that fails at
+    restore leaves its window or pane, and the layout, in place."""
     if shell is not None and program_pid in proc.iter_descendants(shell):
         argv = proc.read_cmdline(shell) or []
         is_ours = argv[1:3] == ["-c", THEN_PROMPT]
         # A launcher's own `sh -c` closes with its program.
         if is_ours or "-c" not in argv:
             name = argv[3] if is_ours else proc.read_comm(shell) or "sh"
-            program = ["sh", "-c", THEN_PROMPT, name, *program]
-    terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
-    return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
+            return ["sh", "-c", THEN_PROMPT, name, *program]
+    return program
 
 
 def read_tui_argv(pid: int) -> list[str]:

@@ -41,8 +41,12 @@ class Line(NamedTuple):
     before: frozenset[Box]
 
 
+# Stands for the address of a saved window that did not come back.
+MISSING = "missing "
 # A tile is the address of its window; a group is one tile, under its shown tab's.
 Tree = Union[str, Split]
+# How many of a tree's splits Dwindle would change, and the tree.
+Fit = tuple[int, Tree]
 
 
 def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
@@ -76,7 +80,7 @@ def restore_workspace(
         return
     # A window that did not come back still tells where the others were.
     seats = pairs + [
-        (win, f"missing {i}") for i, win in enumerate(saved) if all(win is not p[0] for p in pairs)
+        (win, f"{MISSING}{i}") for i, win in enumerate(saved) if all(win is not p[0] for p in pairs)
     ]
     tree = build_tree(find_saved_boxes(seats), border)
     if tree is None:
@@ -93,6 +97,10 @@ def restore_workspace(
     rebuild(tree, live)
     for win, address in pairs:
         placement.apply_fullscreen(win, hypr.quote_window(address))
+    paired = {address for _, address in pairs}
+    for address, c in live.items():
+        if not paired.intersection([address, *(c.get("grouped") or [])]):
+            placement.apply_fullscreen(c, hypr.quote_window(address))
 
 
 def find_saved_boxes(seats: list[Pairing]) -> dict[str, Box]:
@@ -103,10 +111,14 @@ def find_saved_boxes(seats: list[Pairing]) -> dict[str, Box]:
         if win.get("fullscreen"):
             continue
         group = win.get("group")
-        if group is not None:
-            if group in groups and not win.get("shown_in_group"):
+        if group is not None and group in groups:
+            if not win.get("shown_in_group"):
                 continue
-            boxes.pop(groups.get(group, ""), None)
+            if address.startswith(MISSING):
+                address = groups[group]
+            else:
+                del boxes[groups[group]]
+        if group is not None:
             groups[group] = address
         boxes[address] = to_box(win["at"], win["size"])
     return boxes
@@ -131,26 +143,40 @@ def build_tree(boxes: dict[str, Box], border: int = 0) -> Tree | None:
     if not tiles:
         return None
     left, top, right, bottom = (pick(box[i] for box in tiles) for i, pick in enumerate((min, min, max, max)))
-    return split_tiles(tiles, (left - border, top - border, right + border, bottom + border))
+    fit = split_tiles(tiles, (left - border, top - border, right + border, bottom + border), {})
+    return fit[1] if fit else None
 
 
-def split_tiles(tiles: dict[Box, str], area: Box) -> Tree | None:
+def split_tiles(tiles: dict[Box, str], area: Box, seen: dict[frozenset[Box], Fit | None]) -> Fit | None:
     if len(tiles) == 1:
-        return next(iter(tiles.values()))
+        return 0, next(iter(tiles.values()))
+    key = frozenset(tiles)
+    if key not in seen:
+        seen[key] = min(find_splits(tiles, area, seen), key=lambda fit: fit[0], default=None)
+    return seen[key]
+
+
+def find_splits(tiles: dict[Box, str], area: Box, seen: dict[frozenset[Box], Fit | None]) -> Iterator[Fit]:
+    """Every way to split the area in two, the most even first. A grid can be split either way."""
     lines = list(find_lines(set(tiles), area))
-    if not lines:
-        return None
     # Tiles on both sides of the split all end a whole gap apart. Past ends that only nearly
-    # line up, less than that is clear. Of several splits, an even one stays within Dwindle's ratios.
-    widest = max(line.gap for line in lines)
-    line = min((n for n in lines if n.gap >= widest - GAP_SLACK), key=lambda n: abs(n.ratio - 1))
-    first = split_tiles({box: tiles[box] for box in line.before}, cut(area, line.axis + 2, line.at))
-    second = split_tiles(
-        {box: name for box, name in tiles.items() if box not in line.before}, cut(area, line.axis, line.at)
-    )
-    if first is None or second is None:
-        return None
-    return Split(line.axis, min(MAX_RATIO, max(MIN_RATIO, line.ratio)), first, second)
+    # line up, less than that is clear.
+    widest = max((line.gap for line in lines), default=0)
+    for line in sorted(lines, key=lambda line: abs(line.ratio - 1)):
+        if line.gap < widest - GAP_SLACK:
+            continue
+        rest = {box: name for box, name in tiles.items() if box not in line.before}
+        first = split_tiles({box: tiles[box] for box in line.before}, cut(area, line.axis + 2, line.at), seen)
+        second = split_tiles(rest, cut(area, line.axis, line.at), seen)
+        if first is not None and second is not None:
+            ratio = min(MAX_RATIO, max(MIN_RATIO, line.ratio))
+            changed = (ratio != line.ratio) + (line.axis != get_own_axis(area))
+            yield first[0] + second[0] + changed, Split(line.axis, ratio, first[1], second[1])
+
+
+def get_own_axis(area: Box) -> int:
+    """How Dwindle splits this area itself, at every change, unless preserve_split is on."""
+    return int(area[3] - area[1] > area[2] - area[0])
 
 
 def find_lines(boxes: set[Box], area: Box) -> Iterator[Line]:

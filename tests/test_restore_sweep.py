@@ -5,6 +5,7 @@ import sys
 from unittest import mock
 
 from omarchy_last_session import config
+from omarchy_last_session.restore import sweep
 from tests.helpers import RestoreHarness, saved_window
 
 
@@ -35,6 +36,28 @@ class RestoreSweep(RestoreHarness):
         self.assertTrue(
             any("window.move" in e and "'4'" in e and "address:0xb" in e for e in emitted), emitted
         )
+
+    def test_a_late_window_goes_to_the_entry_still_waiting_for_it(self):
+        """Not to the one whose window came and was closed."""
+        closed = {**saved_window("foot", ws=4), "title": "logs"}
+        waiting = {**saved_window("foot", ws=7), "title": "mail"}
+        late = {
+            "0xb": {
+                "class": "foot",
+                "title": "mail",
+                "workspace": {"id": 1},
+                "at": [0, 0],
+                "floating": False,
+                "pid": -1,
+            }
+        }
+        pending = [waiting]
+        with (
+            mock.patch.object(sweep.hypr, "get_managed_clients", return_value=late),
+            mock.patch.object(sweep, "place_arrival"),
+        ):
+            placed = sweep.place_late_windows([(closed, "0xa")], pending, {"0xa"}, {})
+        self.assertEqual((placed, pending), ([(waiting, "0xb")], []))
 
     def test_window_present_before_restore_is_not_touched(self):
         self.write_session([saved_window("brave-browser", ws=4)])

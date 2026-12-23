@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -391,20 +392,26 @@ def codex_session(pid: int) -> str | None:
 
 
 def find_in_terminal(terminal_pid: int) -> tuple[int, list[str]] | None:
-    """(pid, command that reopens its session) of the agent someone started in a terminal, or
-    that opens a new one when it has none yet. The nearest one: an agent can run another as a tool."""
+    """The agent someone started in a terminal."""
+    return find_nearest(proc.iter_descendants(terminal_pid))
+
+
+def find_nearest(pids: Iterable[int]) -> tuple[int, list[str]] | None:
+    """(pid, command that reopens its session) of the first agent among pids, or that opens a new
+    one when it has none yet. An agent can run another as a tool, which is not the one shown."""
     finders = {**LIVE_FINDERS, "codex": codex_session}
-    pids = list(proc.iter_descendants(terminal_pid))
+    nearest: tuple[int, list[str]] | None = None
     for pid in pids:
         for agent, finder in finders.items():
             session = finder(pid)
             if session:
                 return pid, [agent, *build_session_arguments(agent, session)]
-    for pid in pids:
-        name = name_interactive_agent(pid)
+        name = name_interactive_agent(pid) if nearest is None else None
         if name:
-            return pid, [name]
-    return None
+            nearest = pid, [name]
+            # Codex's launcher is an agent by name too, and the session is its child's.
+            finders = {agent: finder for agent, finder in finders.items() if agent == name}
+    return nearest
 
 
 def name_interactive_agent(pid: int) -> str | None:

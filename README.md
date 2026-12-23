@@ -84,7 +84,7 @@ The plugin reopens windows. What is inside them comes from each app's own persis
 | Obsidian | the last open vaults |
 | VS Code | its own windows and the folders open in them |
 | Dolphin | open tabs, with *Settings → Startup → "same locations as when closed"* |
-| kitty | its OS windows, tabs, splits and directories, with remote control on |
+| kitty | its OS windows, tabs, splits, directories, and the TUI or agent in each pane, with remote control on |
 | a terminal | the shell's last directory, or a TUI (`yazi`, `nvim`, `vim`, `btop`, `htop`, `ranger`, `lf`) in its own |
 | Claude Code, Codex, Antigravity, Grok, GitHub Copilot, pi | the conversation, on a local model too, whether opened from Omarchy's menu or typed in a terminal |
 

@@ -46,6 +46,13 @@ class PairAcrossAClassShift(unittest.TestCase):
         saved = [saved_window("chromium", cmd=self.CHROMIUM)]
         self.assertIsNone(self.pair(saved, self.client("zen"), ["/opt/zen/zen"]))
 
+    def test_a_web_app_is_not_taken_for_another_one_of_its_browser(self):
+        argv = ["/usr/lib/chromium/chromium"]
+        for cls in ("chrome-mail.example.com__-Default", f"chrome-{'a' * 32}-Default"):
+            with self.subTest(cls):
+                saved = [saved_window("chrome-chat.example.com__-Default", ws=2, cmd=self.CHROMIUM)]
+                self.assertIsNone(self.pair(saved, self.client(cls), argv))
+
     def test_an_exact_class_is_preferred_over_a_shared_program(self):
         shifted = saved_window("chromium", ws=1, cmd=self.CHROMIUM)
         exact = saved_window("chromium-browser", ws=8, cmd=self.CHROMIUM)
