@@ -48,6 +48,8 @@ Tree = Union[str, Split]
 def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
     listed = [ws for ws in hypr.query("workspaces") if ws.get("tiledLayout") == "dwindle"]
     selectors = [hypr.format_workspace_selector(ws) for ws in listed]
+    if not selectors:
+        return
     clients = {c["address"]: c for c in hypr.query("clients") if c.get("mapped")}
     border = read_border()
     for selector in selectors:
