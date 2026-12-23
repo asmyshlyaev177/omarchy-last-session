@@ -231,3 +231,53 @@ class Restore(unittest.TestCase):
         (request,) = self.restore([*saved, shown], self.pair(saved), live)
         # Split from its neighbours, not set down last like a window nobody saved.
         self.assertEqual(request.count("preselect r"), 2)
+
+    def test_a_group_has_the_box_of_its_shown_tab(self):
+        """A maximized shown tab reports another one than the tabs behind it."""
+        tabs = self.desktop({"hidden": (0, 0, 50, 50), "shown": (0, 0, 100, 100), "last": (0, 0, 60, 60)})
+        for tab in tabs:
+            tab["group"] = 0
+        tabs[1]["shown_in_group"] = True
+        self.assertEqual(dwindle.find_saved_boxes(self.pair(tabs)), {"shown": (0, 0, 100, 100)})
+
+    def test_a_workspace_without_two_tiles_to_part_is_left_alone(self):
+        pair = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        one, both = self.desktop(pair)[:1], self.desktop(pair)
+        films = self.desktop(pair, fullscreen=2)
+        for name, (saved, placed) in {
+            "none saved": ([], []),
+            "one saved": (one, one),
+            "one came back": (both, one),
+            "both fullscreen": (films, films),
+            "one fullscreen": ([both[0], films[1]], [both[0], films[1]]),
+        }.items():
+            with self.subTest(name):
+                live = self.windows({"right": pair["left"], "left": pair["right"]})
+                self.assertEqual(self.restore(saved, self.pair(placed), live), [])
+                self.assertEqual(self.logged, "")
+
+    def test_tiles_no_dwindle_layout_has_are_left_alone_and_logged(self):
+        saved = self.desktop(
+            {
+                "a": (0, 0, 200, 100),
+                "b": (200, 0, 100, 200),
+                "c": (100, 200, 200, 100),
+                "d": (0, 100, 100, 200),
+                "e": (100, 100, 100, 100),
+            }
+        )
+        live = self.windows({win["class"]: (0, 0, 9, 9) for win in saved})
+        self.assertEqual(self.restore(saved, self.pair(saved), live), [])
+        self.assertIn("workspace 5 were not split in two", self.logged)
+
+    def test_a_special_workspace_is_left_alone(self):
+        """Focusing one of its windows would open it over the desktop."""
+        pair = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
+        special = {"id": -98, "name": "special:scratch"}
+        saved = [{**win, "workspace": special} for win in self.desktop(pair)]
+        live = [
+            {**window, "workspace": special}
+            for window in self.windows({"right": pair["left"], "left": pair["right"]})
+        ]
+        with mock.patch.dict(WORKSPACE, special):
+            self.assertEqual(self.restore(saved, self.pair(saved), live), [])

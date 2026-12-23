@@ -42,7 +42,7 @@ def find_candidates(pending: list[SavedWindow], client: hypr.Client) -> list[int
     class names the app, and its program is the browser's, which every other one shares."""
     cls = client.get("class", "")
     by_class = [i for i, win in enumerate(pending) if win["class"] == cls]
-    if by_class or relaunch.is_web_app_class(cls):
+    if by_class or relaunch.match_web_app(cls):
         return by_class
     program = get_program_name_of(get_client_argv(client))
     return [i for i, win in enumerate(pending) if program and get_program_name(win.get("cmd", "")) == program]

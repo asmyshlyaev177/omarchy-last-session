@@ -76,13 +76,14 @@ def restore_workspace(
 ) -> None:
     live = {address: c for address, c in clients.items() if is_tile_on(c, selector)}
     pairs = [(win, address) for win, address in placed if address in live and win in saved]
-    if len(pairs) < 2:
-        return
     # A window that did not come back still tells where the others were.
     seats = pairs + [
         (win, f"{MISSING}{i}") for i, win in enumerate(saved) if all(win is not p[0] for p in pairs)
     ]
-    tree = build_tree(find_saved_boxes(seats), border)
+    boxes = find_saved_boxes(seats)
+    if len(boxes) < 2:
+        return
+    tree = build_tree(boxes, border)
     if tree is None:
         log(f"the tiles saved on workspace {selector} were not split in two; leaving them as they are")
         return
@@ -140,8 +141,6 @@ def build_tree(boxes: dict[str, Box], border: int = 0) -> Tree | None:
     tiles: dict[Box, str] = {}
     for address, box in boxes.items():
         tiles.setdefault(box, address)
-    if not tiles:
-        return None
     left, top, right, bottom = (pick(box[i] for box in tiles) for i, pick in enumerate((min, min, max, max)))
     fit = split_tiles(tiles, (left - border, top - border, right + border, bottom + border), {})
     return fit[1] if fit else None

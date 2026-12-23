@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -83,7 +82,8 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         args = [arg for arg in argv[agent_start + 2 :] if arg != "--continue"]
         agent = "pi" if "--local-model" in args else option_value(args, "--agent") or ""
         # A window restored once keeps the session it moved to since.
-        session = live_session(agent, pid) if agent in RESUMABLE else None
+        # The launcher refuses a session for the others, and the window would close.
+        session = None if agent in DIRECT_SESSION_OPTIONS else live_session(agent, pid)
         if session:
             args = drop_options(args, {"--session": 1}) + ["--session", session]
         return shlex.join(argv[: agent_start + 2] + args)
@@ -92,7 +92,9 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         return command
     args = argv[agent_start + 1 :]
     if agent == "codex":
-        session = codex_thread_from_title(pid, title) or codex_thread(pid) or option_value(args, "resume")
+        session = (
+            codex_thread_from_title(pid, title) or live_session(agent, pid) or option_value(args, "resume")
+        )
         binary = NATIVE_CODEX if os.access(NATIVE_CODEX, os.X_OK) else agent
         # The account wrapper is bypassed only when Omarchy already provided
         # an explicit home (including its explicit selection of Main).
@@ -173,15 +175,6 @@ def drop_options(args: list[str], options: dict[str, int | str]) -> list[str]:
         else:
             index += int(arity)
     return kept
-
-
-def live_session(agent: str, terminal_pid: int | None) -> str | None:
-    """The session the agent under this terminal has open now, when exactly one is."""
-    finder = LIVE_FINDERS.get(agent)
-    if terminal_pid is None or finder is None:
-        return None
-    found = {finder(pid) for pid in proc.iter_descendants(terminal_pid)}
-    return get_only({session for session in found if session})
 
 
 def get_only(sessions: set[str]) -> str | None:
@@ -292,9 +285,7 @@ def pi_session(pid: int) -> str | None:
     own = [entry for entry in touched if entry[1] >= started - 2]
     if len(own) == 1:
         return own[0][2]
-    if len(touched) == 1 or not other_pi_in(cwd, pid):
-        return max(touched)[2]
-    return None
+    return None if other_pi_in(cwd, pid) else max(touched)[2]
 
 
 def read_pi_record(pid: int) -> str | None:
@@ -335,15 +326,6 @@ def process_start(pid: int) -> float | None:
     return boot + ticks / os.sysconf("SC_CLK_TCK")
 
 
-LIVE_FINDERS = {
-    "agy": agy_session,
-    "claude": claude_session,
-    "copilot": copilot_session,
-    "grok": grok_session,
-    "pi": pi_session,
-}
-
-
 def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
     """Read the Codex terminal title's final thread-id item, even for a shared daemon."""
     if terminal_pid is None:
@@ -360,14 +342,6 @@ def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
     pattern = os.path.join(glob.escape(home), "sessions", "*", "*", "*", f"rollout-*-{prefix}*.jsonl")
     ids = {path[-42:-6] for path in glob.iglob(pattern) if re.fullmatch(hypr.CODEX_UUID, path[-42:-6])}
     return next(iter(ids)) if len(ids) == 1 else None
-
-
-def codex_thread(terminal_pid: int | None) -> str | None:
-    """The conversation the terminal's Codex shows, from the nearest Codex process."""
-    if terminal_pid is None:
-        return None
-    pid = proc.find_descendant(terminal_pid, {"codex"})
-    return codex_session(pid) if pid is not None else None
 
 
 def codex_session(pid: int) -> str | None:
@@ -391,25 +365,40 @@ def codex_session(pid: int) -> str | None:
     return get_only({thread for thread, path in saved.items() if path and not is_codex_subagent(path)})
 
 
-def find_in_terminal(terminal_pid: int) -> tuple[int, list[str]] | None:
-    """The agent someone started in a terminal."""
-    return find_nearest(proc.iter_descendants(terminal_pid))
+LIVE_FINDERS = {
+    "agy": agy_session,
+    "claude": claude_session,
+    "codex": codex_session,
+    "copilot": copilot_session,
+    "grok": grok_session,
+    "pi": pi_session,
+}
 
 
-def find_nearest(pids: Iterable[int]) -> tuple[int, list[str]] | None:
-    """(pid, command that reopens its session) of the first agent among pids, or that opens a new
-    one when it has none yet. An agent can run another as a tool, which is not the one shown."""
-    finders = {**LIVE_FINDERS, "codex": codex_session}
+def live_session(agent: str, terminal_pid: int | None) -> str | None:
+    """The session the agent under this terminal has open now: the nearest process's, since an
+    agent can run another of its kind as a tool."""
+    finder = LIVE_FINDERS.get(agent)
+    if terminal_pid is None or finder is None:
+        return None
+    return next(filter(None, map(finder, proc.iter_descendants(terminal_pid))), None)
+
+
+def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
+    """(pid, command that reopens its session) of the nearest agent at or under pid, a terminal or
+    what a pane of one runs, or that opens a new one when it has none yet."""
+    finders = LIVE_FINDERS
     nearest: tuple[int, list[str]] | None = None
-    for pid in pids:
+    for current in [pid, *proc.iter_descendants(pid)]:
         for agent, finder in finders.items():
-            session = finder(pid)
+            session = finder(current)
             if session:
-                return pid, [agent, *build_session_arguments(agent, session)]
-        name = name_interactive_agent(pid) if nearest is None else None
+                return current, [agent, *build_session_arguments(agent, session)]
+        name = name_interactive_agent(current) if nearest is None else None
         if name:
-            nearest = pid, [name]
-            # Codex's launcher is an agent by name too, and the session is its child's.
+            nearest = current, [name]
+            # Codex's launcher is an agent by name too, and the session is its child's. Any other
+            # agent below is a tool.
             finders = {agent: finder for agent, finder in finders.items() if agent == name}
     return nearest
 

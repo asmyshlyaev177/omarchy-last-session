@@ -56,7 +56,7 @@ class AgentResume(unittest.TestCase):
 
     def test_exact_codex_session_is_preferred(self):
         command = self.terminal("codex", "--approve-for-me", "resume", "--last")
-        with mock.patch.object(agents, "codex_thread", return_value="specific-id"):
+        with mock.patch.object(agents, "live_session", return_value="specific-id"):
             restored = agents.resume_command(command, pid=42)
         self.assertEqual(shlex.split(restored)[-2:], ["resume", "specific-id"])
 
@@ -145,6 +145,8 @@ class AgentResume(unittest.TestCase):
             shlex.split(saved)[-9:],
             ["pi", "--extension", "/x.ts", "--provider", "omarchy-host", "--model", "m", "--session", PI_ID],
         )
+        only_model = self.terminal("pi", "--model", "m", "prompt")
+        self.assertEqual(shlex.split(agents.resume_command(only_model))[-3:], ["pi", "--model", "m"])
 
     def test_live_claude_session_is_recorded_for_a_fresh_window(self):
         command = self.terminal(
@@ -174,6 +176,18 @@ class AgentResume(unittest.TestCase):
         with mock.patch.object(agents, "live_session", return_value=None):
             self.assertEqual(agents.resume_command(command, pid=42), command)
 
+    def test_the_launcher_is_given_no_session_it_refuses(self):
+        """It exits when it gets one for Grok or Copilot, and the window would close."""
+        for agent in ("grok", "copilot"):
+            command = self.terminal("omarchy-agent", "--inline", "--agent", agent)
+            with self.subTest(agent), mock.patch.object(agents, "live_session", return_value=GROK_ID):
+                self.assertEqual(agents.resume_command(command, pid=42), command)
+
+    def test_an_optional_value_that_is_not_there_drops_nothing_else(self):
+        self.assertEqual(
+            agents.drop_options(["--resume", "--yolo", "--resume"], {"--resume": "?"}), ["--yolo"]
+        )
+
     def test_codex_writer_lock_is_used_only_when_the_thread_is_unambiguous(self):
         thread = "12345678-1234-7123-8123-123456789abc"
         other = "87654321-4321-7321-8321-cba987654321"
@@ -189,9 +203,10 @@ class AgentResume(unittest.TestCase):
             descriptors.mkdir(parents=True)
             (descriptors / "3").symlink_to(f"/account/thread-writer-locks/{thread}.lock")
             (descriptors / "4").symlink_to(f"/unrelated/{other}.lock")
-            self.assertEqual(agents.codex_thread(1), thread)
+            (descriptors / "6").symlink_to("/account/thread-writer-locks/index.lock")
+            self.assertEqual(agents.live_session("codex", 1), thread)
             (descriptors / "5").symlink_to(f"/account/thread-writer-locks/{other}.lock")
-            self.assertIsNone(agents.codex_thread(1))
+            self.assertIsNone(agents.live_session("codex", 1))
 
     def test_legacy_resume_last_opens_the_picker_instead_of_a_shared_thread(self):
         command = self.terminal("codex", "--approve-for-me", "resume", "--last")
@@ -211,7 +226,7 @@ class AgentResume(unittest.TestCase):
             with (
                 mock.patch.object(agents.proc, "find_descendant", return_value=42),
                 mock.patch.object(agents.proc, "read_environ", return_value={"CODEX_HOME": directory}),
-                mock.patch.object(agents, "codex_thread", return_value=None),
+                mock.patch.object(agents, "live_session", return_value=None),
                 mock.patch.object(relaunch.proc, "is_host_process", return_value=True),
                 mock.patch.object(relaunch, "read_relaunch_argv", return_value=shlex.split(command)),
                 mock.patch.object(relaunch, "is_replayable", return_value=True),
@@ -336,14 +351,6 @@ class LiveSessions(unittest.TestCase):
         self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)}, argv=["codex"])
         self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
 
-    def test_codex_started_by_hand_is_found_below_the_terminals_shell(self):
-        home = self.home / ".codex"
-        rollout = f"{home}/sessions/2026/12/20/rollout-2026-12-20T15-00-00-{GROK_ID}.jsonl"
-        self.process(10, "foot", children=[11])
-        self.process(11, "bash", children=[12])
-        self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)})
-        self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
-
     def test_a_codex_thread_that_was_never_saved_is_not_resumed(self):
         """Codex locks a thread before the first message; `codex resume` with it closed the terminal."""
         home = self.home / ".codex"
@@ -356,7 +363,7 @@ class LiveSessions(unittest.TestCase):
             environ={"CODEX_HOME": str(home)},
             argv=["codex", "-c", "check_for_update_on_startup=false"],
         )
-        self.assertIsNone(agents.codex_thread(10))
+        self.assertIsNone(agents.live_session("codex", 10))
         self.assertEqual(agents.find_in_terminal(10), (12, ["codex"]))
 
     def test_an_agent_with_no_conversation_opens_a_new_one(self):
@@ -388,37 +395,49 @@ class LiveSessions(unittest.TestCase):
         self.process(11, "bash")
         self.assertIsNone(agents.find_in_terminal(10))
 
-    def test_two_sessions_under_one_terminal_are_ambiguous(self):
-        self.process(10, "foot", children=[11, 12])
-        self.process(11, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"])
+    def test_the_session_of_an_agent_run_as_a_tool_by_its_own_kind_is_left_out(self):
+        self.process(10, "foot", children=[11])
+        self.process(11, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], children=[12])
         self.process(12, "agy", fds=[f"/a/antigravity-cli/presence/{CLAUDE_ID}.lock"])
+        self.assertEqual(agents.live_session("agy", 10), AGY_ID)
+
+    def test_two_sessions_open_in_one_process_are_ambiguous(self):
+        self.process(10, "foot", children=[11])
+        locks = [f"/a/antigravity-cli/presence/{name}.lock" for name in (AGY_ID, CLAUDE_ID)]
+        self.process(11, "agy", fds=locks)
         self.assertIsNone(agents.live_session("agy", 10))
 
+    def test_a_process_that_is_gone_has_no_session(self):
+        """Between listing it and reading it, at any save."""
+        for agent, finder in agents.LIVE_FINDERS.items():
+            with self.subTest(agent), mock.patch.object(agents.proc, "read_comm", return_value=agent):
+                self.assertIsNone(finder(404))
+        self.process(11, "agy")
+        (self.proc / "11" / "fd" / "3").touch()
+        self.assertIsNone(agents.agy_session(11))
+
+    def test_a_record_that_is_no_claude_session_is_ignored(self):
+        records = self.home / "sessions"
+        records.mkdir(parents=True)
+        self.process(11, "claude", environ={"CLAUDE_CONFIG_DIR": str(self.home)})
+        for text in ("[]", "{", "{}", json.dumps({"pid": 11, "sessionId": "../../x"})):
+            with self.subTest(text):
+                (records / "11.json").write_text(text)
+                self.assertIsNone(agents.claude_session(11))
+
     def test_pi_picks_the_session_file_it_created(self):
-        cwd = Path(self.root.name) / "work" / "project"
-        cwd.mkdir(parents=True)
-        sessions = self.home / "agent" / "sessions" / ("--" + str(cwd).strip("/").replace("/", "-") + "--")
-        sessions.mkdir(parents=True)
-        (self.proc).mkdir(parents=True, exist_ok=True)
-        (self.proc / "stat").write_text("cpu 0\nbtime 1000000000\n")
-        older = sessions / f"2001-09-09T01-40-00-000Z_{CLAUDE_ID}.jsonl"
-        own = sessions / f"2001-09-09T01-46-45-000Z_{PI_ID}.jsonl"
-        for path in (older, own):
-            path.touch()
-        os.utime(older, (1000000300, 1000000300))
-        os.utime(own, (1000000500, 1000000500))
+        folder = self.pi_setup(11, 405)
         self.process(10, "foot", children=[11])
-        # Started 405 s after boot, at 2001-09-09T01:46:45Z.
-        self.process(
-            11,
-            "pi",
-            environ={"PI_CODING_AGENT_DIR": str(self.home / "agent")},
-            cwd=str(cwd),
-            started_ticks=405 * os.sysconf("SC_CLK_TCK"),
-        )
+        older = folder / f"2001-09-09T01-40-00-000Z_{CLAUDE_ID}.jsonl"
+        # Started 405 s after boot, at 2001-09-09T01:53:25Z.
+        own = folder / f"2001-09-09T01-53-26-000Z_{PI_ID}.jsonl"
+        for path, modified in ((older, 1000000600), (own, 1000000500)):
+            path.touch()
+            os.utime(path, (modified, modified))
         self.assertEqual(agents.live_session("pi", 10), PI_ID)
         own.unlink()
-        # A file older than the process is never its session.
+        os.utime(older, (1000000300, 1000000300))
+        # A file last written before the process started is never its session.
         self.assertIsNone(agents.live_session("pi", 10))
 
     def test_codex_falls_back_to_the_one_rollout_it_has_open(self):
@@ -426,7 +445,7 @@ class LiveSessions(unittest.TestCase):
         rollout = f"{codex_home}/sessions/2026/12/19/rollout-2026-12-19T18-39-29-{GROK_ID}.jsonl"
         self.process(10, "foot", children=[11])
         self.process(11, "codex", fds=[rollout], environ={"CODEX_HOME": str(codex_home)})
-        self.assertEqual(agents.codex_thread(10), GROK_ID)
+        self.assertEqual(agents.live_session("codex", 10), GROK_ID)
 
     def test_codex_leaves_out_its_subagent_threads(self):
         codex_home = self.home / ".codex"
@@ -458,7 +477,40 @@ class LiveSessions(unittest.TestCase):
             fds=[str(main), str(guardian), f"{locks}/{GROK_ID}.lock", f"{locks}/{PI_ID}.lock"],
             environ={"CODEX_HOME": str(codex_home)},
         )
-        self.assertEqual(agents.codex_thread(10), GROK_ID)
+        self.assertEqual(agents.live_session("codex", 10), GROK_ID)
+
+    def test_a_rollout_that_says_nothing_of_a_parent_is_the_users_own(self):
+        path = self.home / "rollout.jsonl"
+        self.home.mkdir()
+        for text in ("", "[]\n", "{}\n", '{"payload": 1}\n', '{"payload": {"source": "cli"}}\n'):
+            with self.subTest(text):
+                path.write_text(text)
+                self.assertFalse(agents.is_codex_subagent(str(path)))
+
+    def test_pi_resuming_an_older_session_has_the_one_it_wrote_last(self):
+        folder = self.pi_setup(11, 405)
+        self.process(10, "foot", children=[11])
+        (folder / "notes.txt").touch()
+        # Deleted between listing it and reading it.
+        (folder / f"2001-09-09T01-53-26-000Z_{GROK_ID}.jsonl").symlink_to("gone")
+        self.assertIsNone(agents.live_session("pi", 10))
+        for session, modified in ((CLAUDE_ID, 1000000450), (PI_ID, 1000000500)):
+            path = folder / f"2001-09-09T01-40-00-000Z_{session}.jsonl"
+            path.touch()
+            os.utime(path, (modified, modified))
+        self.assertEqual(agents.live_session("pi", 10), PI_ID)
+        # Another pi in the directory may have written it: both came back with one conversation.
+        self.pi_setup(12, 405)
+        self.assertIsNone(agents.live_session("pi", 10))
+
+    def test_pi_in_a_directory_without_sessions_has_none(self):
+        self.pi_setup(11, 405).rmdir()
+        self.assertIsNone(agents.pi_session(11))
+
+    def test_pi_without_a_runtime_directory_has_no_record(self):
+        with mock.patch.dict(agents.os.environ):
+            agents.os.environ.pop("XDG_RUNTIME_DIR", None)
+            self.assertIsNone(agents.read_pi_record(11))
 
     def pi_setup(self, pid, started_seconds):
         cwd = Path(self.root.name) / "work"
@@ -490,7 +542,7 @@ class LiveSessions(unittest.TestCase):
         folder = self.pi_setup(11, 405)
         self.pi_setup(12, 405)
         for session in (PI_ID, CLAUDE_ID):
-            path = folder / f"2001-09-09T01-46-46-000Z_{session}.jsonl"
+            path = folder / f"2001-09-09T01-53-26-000Z_{session}.jsonl"
             path.touch()
             os.utime(path, (1000000500, 1000000500))
         self.process(10, "foot", children=[11])

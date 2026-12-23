@@ -222,7 +222,7 @@ def build_program_argv(window: Pane) -> list[str]:
 def build_agent_argv(pid: int | None) -> list[str]:
     if pid is None or not proc.is_host_process(pid):
         return []
-    agent = agents.find_nearest([pid, *proc.iter_descendants(pid)])
+    agent = agents.find_in_terminal(pid)
     if agent is None or not relaunch.is_runnable(agent[1][0]):
         return []
     is_shell = proc.read_comm(pid) in config.SHELLS

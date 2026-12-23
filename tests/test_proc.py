@@ -266,6 +266,14 @@ class IsHostProcess(FakeProc):
             with self.subTest(name):
                 self.assertFalse(self.restarted(**theirs))
 
+    def test_an_app_whose_program_or_compositor_is_gone_did_not(self):
+        self.assertTrue(self.restarted())
+        os.remove(os.path.join(self.root.name, str(self.THEIRS), "exe"))
+        self.assertFalse(proc.is_restarted_electron(self.THEIRS))
+        self.assertTrue(self.restarted())
+        os.remove(os.path.join(self.root.name, str(self.OWN), "status"))
+        self.assertFalse(proc.is_restarted_electron(self.THEIRS))
+
     def test_an_electron_app_without_the_flag_did_not(self):
         self.assertFalse(self.restarted(NoNewPrivs=0))
 

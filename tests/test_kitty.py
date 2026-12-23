@@ -199,13 +199,13 @@ class PaneContents(unittest.TestCase):
 
 
 class AgentInAPane(unittest.TestCase):
-    def render(self, pid, tree, comms, argvs, is_host=True):
+    def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True):
         reported = {**pane(1, "/repo"), "pid": pid}
         with (
             mock.patch.object(proc, "is_host_process", return_value=is_host),
             mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
             mock.patch.object(proc, "read_comm", side_effect=comms.get),
-            mock.patch.object(relaunch, "is_runnable", return_value=True),
+            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
         ):
             return shlex.split(render([tab([reported])], cmdlines=argvs)[-1])
 
@@ -216,6 +216,10 @@ class AgentInAPane(unittest.TestCase):
     def test_one_the_pane_was_opened_with_is_started_directly(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
         self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
+
+    def test_one_that_is_not_on_path_leaves_the_prompt(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_installed=False)
+        self.assertEqual(argv[-1], "--cwd=/repo")
 
     def test_a_sandboxed_one_is_not_started_on_the_host(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_host=False)

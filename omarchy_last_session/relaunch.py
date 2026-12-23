@@ -30,7 +30,6 @@ INSTALLED_APP_CLASS = re.compile(
     r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-(?P<profile>[^-]+)$"
 )
 
-
 # Runs a program, then the shell named first. Both are arguments and never part of the script, so
 # no shell reads a file name as code: fish and sh disagree on a backslash in quotes.
 THEN_PROMPT = '"$@"; exec "$0"'
@@ -124,8 +123,8 @@ def find_web_app_url(cls: str, argv: list[str]) -> str | None:
     return f"https://{host}/{path.replace('_', '/')}"
 
 
-def is_web_app_class(cls: str) -> bool:
-    return bool(WEB_APP_CLASS.match(cls) or INSTALLED_APP_CLASS.match(cls))
+def match_web_app(cls: str) -> re.Match[str] | None:
+    return WEB_APP_CLASS.match(cls) or INSTALLED_APP_CLASS.match(cls)
 
 
 def get_web_app_name(url: str) -> str:

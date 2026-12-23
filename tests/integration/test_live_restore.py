@@ -885,24 +885,23 @@ class LiveRestore(unittest.TestCase):
         c.dispatch(f"hl.dsp.window.resize({{ x = 700, y = 300, window = {opened['a']} }})")
         return opened
 
-    def reboot_to_restore_tiles(self):
+    def reboot_to_restore_tiles(self, settings=""):
         c = self.comp
         c.shutdown()
         c.boot(MONITORS)
+        if settings:
+            c.lua(settings)
         return c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
 
     def check_eight_tiles_come_back(self, preserve_split):
         c = self.comp
         c.boot(MONITORS)
-        option = f"hl.config({{ dwindle = {{ preserve_split = {preserve_split} }} }})"
-        c.lua(option)
+        settings = f"hl.config({{ dwindle = {{ preserve_split = {preserve_split} }} }})"
+        c.lua(settings)
         self.open_uneven_tiles()
         before = self.tile_boxes()
         self.snapshot("shutdown", "state")
-        c.shutdown()
-        c.boot(MONITORS)
-        c.lua(option)
-        restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+        restored = self.reboot_to_restore_tiles(settings)
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         self.assert_boxes_match(self.tile_boxes(), before)
 
