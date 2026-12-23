@@ -64,10 +64,10 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
-    if agents.INSTALLER in cmd:
-        # Omarchy's window that installs a missing agent, and then starts it with its prompt.
-        return None
     if cls.startswith("org.omarchy.") and cmd:
+        if agents.INSTALLER in cmd:
+            # The window that installs a missing agent, and then starts it with its prompt.
+            return None
         cmd = agents.resume_command(cmd, pid, client.get("title", ""))
     return add_restore_flag(cmd, cls) if cmd else None
 

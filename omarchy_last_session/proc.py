@@ -255,7 +255,8 @@ def is_restarted_electron(pid: int) -> bool:
 def require_compositor() -> None:
     """Without it to compare with, every process looks sandboxed, and no window would be saved."""
     compositor = hypr.read_compositor_pid()
-    if compositor is None or read_status(compositor) is None:
+    # One that has died and not been reaped still has a status, and no namespaces.
+    if compositor is None or None in (read_namespace_inode(compositor, kind) for kind in HOST_NAMESPACES):
         raise OSError("Hyprland is gone, so its windows cannot be told from sandboxed ones")
 
 

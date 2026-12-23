@@ -42,7 +42,8 @@ class ScrollingTests(unittest.TestCase):
             mock.patch.object(hypr, "get_managed_clients", return_value=clients),
             mock.patch.object(hypr, "get_scrolling_seats", return_value=native) as read,
             mock.patch.object(hypr, "get_monitor_layout", return_value={}),
-            mock.patch.object(session, "write_kitty_sessions", return_value={}),
+            mock.patch.object(session, "read_kitty_sessions", return_value={}),
+            mock.patch.object(session, "write_kitty_sessions"),
             mock.patch.object(proc, "require_compositor"),
             mock.patch.object(session.relaunch, "build_relaunch_command", return_value="/bin/app"),
         ):

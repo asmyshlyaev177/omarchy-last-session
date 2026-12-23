@@ -238,7 +238,8 @@ class IsHostProcess(FakeProc):
     def test_a_compositor_that_is_gone_is_an_error(self):
         self.make(self.OWN)
         proc.require_compositor()
-        os.remove(os.path.join(self.root.name, str(self.OWN), "status"))
+        # Dead and not reaped: its status can still be read.
+        os.remove(os.path.join(self.root.name, str(self.OWN), "ns", "mnt"))
         with self.assertRaises(OSError):
             proc.require_compositor()
         with mock.patch.object(proc.hypr, "read_compositor_pid", return_value=None):

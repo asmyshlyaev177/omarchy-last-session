@@ -123,7 +123,7 @@ def snapshot_windows() -> list[SavedWindow]:
     seats = find_group_seats(clients)
     scrolling = hypr.get_scrolling_seats() if any(not c.get("floating") for c in clients) else {}
     layout = hypr.get_monitor_layout()
-    sessions = write_kitty_sessions(clients)
+    sessions = read_kitty_sessions(clients)
     windows: list[SavedWindow] = []
     launched: set[int] = set()
     unsaved: set[str] = set()
@@ -132,8 +132,9 @@ def snapshot_windows() -> list[SavedWindow]:
         if pid <= 0:
             continue
         reason = "no replayable launcher"
+        session_file = config.KITTY_SESSION_FILE.format(pid=pid) if pid in sessions else None
         try:
-            cmd = build_saved_command(client, sessions.get(pid))
+            cmd = build_saved_command(client, session_file)
         except UNREADABLE as e:
             # Its type alone: the message can quote the command line.
             cmd, reason = None, f"{type(e).__name__} while reading it"
@@ -167,7 +168,9 @@ def snapshot_windows() -> list[SavedWindow]:
             entry["scrolling_width"] = scrolling_seat.width
             entry["scrolling_last"] = scrolling_seat.last
         windows.append(entry)
+    # Before anything is written: the last snapshot, if it is kept, names the kitty files there now.
     proc.require_compositor()
+    write_kitty_sessions(sessions)
     _unsaved_named.clear()
     _unsaved_named.update(unsaved)
     return windows
@@ -184,10 +187,9 @@ def does_launch_once(client: hypr.Client, has_session_file: bool) -> bool:
     return has_session_file or client["class"] in config.SINGLE_INSTANCE_CLASSES
 
 
-def write_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
-    """pid -> session file, for each kitty that describes itself. Files left by
-    instances that are gone are dropped."""
-    written: dict[int, str] = {}
+def read_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
+    """pid -> session text, for each kitty that describes itself."""
+    texts: dict[int, str] = {}
     # A kitty taken out of [terminals] is relaunched like any other window.
     known = config.KITTY_CLASS in config.TERMINALS
     pids = sorted(
@@ -201,14 +203,18 @@ def write_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
             warn(f"could not read the tabs of kitty {pid}: {type(e).__name__}")
             continue
         if text:
-            written[pid] = config.KITTY_SESSION_FILE.format(pid=pid)
-            write_private(written[pid], text)
-    # The last snapshot, which may be kept, names the files there now.
-    proc.require_compositor()
+            texts[pid] = text
+    return texts
+
+
+def write_kitty_sessions(texts: dict[int, str]) -> None:
+    """One file for each. Files left by instances that are gone are dropped."""
+    written = {config.KITTY_SESSION_FILE.format(pid=pid): text for pid, text in texts.items()}
+    for path, text in written.items():
+        write_private(path, text)
     for path in glob.glob(config.KITTY_SESSION_GLOB):
-        if path not in written.values():
+        if path not in written:
             os.unlink(path)
-    return written
 
 
 def build_window_entry(
