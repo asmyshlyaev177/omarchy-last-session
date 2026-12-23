@@ -225,8 +225,7 @@ def build_agent_argv(pid: int | None) -> list[str]:
     agent = agents.find_in_terminal(pid)
     if agent is None or not relaunch.is_runnable(agent[1][0]):
         return []
-    is_shell = proc.read_comm(pid) in config.SHELLS
-    return relaunch.add_prompt(pid if is_shell else None, *agent)
+    return relaunch.add_prompt(pid, *agent)
 
 
 def read_host_program(pid: int | None) -> list[str]:

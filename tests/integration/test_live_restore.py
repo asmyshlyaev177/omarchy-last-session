@@ -898,10 +898,11 @@ class LiveRestore(unittest.TestCase):
             c.lua(settings)
         return c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
 
-    def check_eight_tiles_come_back(self, preserve_split):
+    def check_eight_tiles_come_back(self, **dwindle):
         c = self.comp
         c.boot(MONITORS)
-        settings = f"hl.config({{ dwindle = {{ preserve_split = {preserve_split} }} }})"
+        options = ", ".join(f"{name} = {value}" for name, value in dwindle.items())
+        settings = f"hl.config({{ dwindle = {{ {options} }} }})"
         c.lua(settings)
         self.open_uneven_tiles()
         before = self.tile_boxes()
@@ -911,11 +912,14 @@ class LiveRestore(unittest.TestCase):
         self.assert_boxes_match(self.tile_boxes(), before)
 
     def test_eight_dwindle_tiles_come_back_in_their_places_and_sizes(self):
-        self.check_eight_tiles_come_back("true")
+        self.check_eight_tiles_come_back(preserve_split="true")
 
     def test_dwindle_tiles_come_back_when_hyprland_turns_the_splits_itself(self):
         """Its default; Omarchy sets preserve_split."""
-        self.check_eight_tiles_come_back("false")
+        self.check_eight_tiles_come_back(preserve_split="false")
+
+    def test_dwindle_tiles_come_back_at_another_split_width_multiplier(self):
+        self.check_eight_tiles_come_back(preserve_split="false", split_width_multiplier="2.0")
 
     def test_dwindle_tiles_keep_their_places_around_a_group_and_a_missing_window(self):
         c = self.comp
@@ -1001,7 +1005,7 @@ class LiveRestore(unittest.TestCase):
             return pick.sample([client["address"] for client in c.clients()], 7)
 
         with mock.patch.dict(os.environ, c.env):
-            border = dwindle.read_border()
+            options = dwindle.read_options()
             for number in range(25):
                 with self.subTest(number):
                     wanted = arrange(random_tree(shuffled()))
@@ -1010,7 +1014,7 @@ class LiveRestore(unittest.TestCase):
                         for client in c.clients()
                     }
                     arrange(random_tree(shuffled()))
-                    self.assert_boxes_match(arrange(dwindle.build_tree(boxes, border)), wanted)
+                    self.assert_boxes_match(arrange(dwindle.build_tree(boxes, options)), wanted)
         self.assertIsNone(c.hypr.poll(), c.log_tail("hyprland"))
         self.assertFalse(any(client["floating"] for client in c.clients()))
 

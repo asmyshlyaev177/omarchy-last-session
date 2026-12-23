@@ -24,6 +24,18 @@ OVERLAP_SLACK = 4
 GAP_SLACK = 2
 
 
+class Options(NamedTuple):
+    """The Hyprland settings that say how an area is shared out."""
+
+    # How far a tile's box lies inside the area Dwindle gave it. The outer gap is taken off the
+    # monitor before the first split, so it is not part of that area.
+    border: int = 0
+    width_multiplier: float = 1
+
+
+DEFAULTS = Options()
+
+
 class Split(NamedTuple):
     """Two parts side by side (axis 0) or one above the other (axis 1)."""
 
@@ -55,12 +67,12 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
     if not selectors:
         return
     clients = {c["address"]: c for c in hypr.query("clients") if c.get("mapped")}
-    border = read_border()
+    options = read_options()
     for selector in selectors:
         # Focusing a window of a special workspace would open it over the desktop.
         if not selector.startswith("special"):
             saved = [w for w in windows if is_tile_on(w, selector)]
-            restore_workspace(selector, saved, placed, clients, border)
+            restore_workspace(selector, saved, placed, clients, options)
 
 
 def is_tile_on(window: SavedWindow | hypr.Client, selector: str) -> bool:
@@ -72,7 +84,7 @@ def restore_workspace(
     saved: list[SavedWindow],
     placed: list[Pairing],
     clients: dict[str, hypr.Client],
-    border: int,
+    options: Options,
 ) -> None:
     live = {address: c for address, c in clients.items() if is_tile_on(c, selector)}
     pairs = [(win, address) for win, address in placed if address in live and win in saved]
@@ -83,7 +95,7 @@ def restore_workspace(
     boxes = find_saved_boxes(seats)
     if len(boxes) < 2:
         return
-    tree = build_tree(boxes, border)
+    tree = build_tree(boxes, options)
     if tree is None:
         log(f"the tiles saved on workspace {selector} were not split in two; leaving them as they are")
         return
@@ -91,7 +103,7 @@ def restore_workspace(
     if tree is None or isinstance(tree, str):
         return
     if not any(c.get("fullscreen") for c in live.values()) and is_same_tree(
-        tree, build_tree(find_live_boxes(live, set(list_tiles(tree))), border)
+        tree, build_tree(find_live_boxes(live, set(list_tiles(tree))), options)
     ):
         return
     log(f"splitting workspace {selector} again, as it was saved")
@@ -135,27 +147,32 @@ def to_box(at: list[int], size: list[int]) -> Box:
     return at[0], at[1], at[0] + size[0], at[1] + size[1]
 
 
-def build_tree(boxes: dict[str, Box], border: int = 0) -> Tree | None:
+def build_tree(boxes: dict[str, Box], options: Options = DEFAULTS) -> Tree | None:
     """The splits that give these boxes, or None when no straight line parts them. Boxes that
-    coincide are one tile, and each lies inside its share of the area by `border`."""
+    coincide are one tile, and each lies inside its share of the area by the border."""
+    border = options.border
     tiles: dict[Box, str] = {}
     for address, box in boxes.items():
         tiles.setdefault(box, address)
     left, top, right, bottom = (pick(box[i] for box in tiles) for i, pick in enumerate((min, min, max, max)))
-    fit = split_tiles(tiles, (left - border, top - border, right + border, bottom + border), {})
+    fit = split_tiles(tiles, (left - border, top - border, right + border, bottom + border), options, {})
     return fit[1] if fit else None
 
 
-def split_tiles(tiles: dict[Box, str], area: Box, seen: dict[frozenset[Box], Fit | None]) -> Fit | None:
+def split_tiles(
+    tiles: dict[Box, str], area: Box, options: Options, seen: dict[frozenset[Box], Fit | None]
+) -> Fit | None:
     if len(tiles) == 1:
         return 0, next(iter(tiles.values()))
     key = frozenset(tiles)
     if key not in seen:
-        seen[key] = min(find_splits(tiles, area, seen), key=lambda fit: fit[0], default=None)
+        seen[key] = min(find_splits(tiles, area, options, seen), key=lambda fit: fit[0], default=None)
     return seen[key]
 
 
-def find_splits(tiles: dict[Box, str], area: Box, seen: dict[frozenset[Box], Fit | None]) -> Iterator[Fit]:
+def find_splits(
+    tiles: dict[Box, str], area: Box, options: Options, seen: dict[frozenset[Box], Fit | None]
+) -> Iterator[Fit]:
     """Every way to split the area in two, the most even first. A grid can be split either way."""
     lines = list(find_lines(set(tiles), area))
     # Tiles on both sides of the split all end a whole gap apart. Past ends that only nearly
@@ -165,17 +182,18 @@ def find_splits(tiles: dict[Box, str], area: Box, seen: dict[frozenset[Box], Fit
         if line.gap < widest - GAP_SLACK:
             continue
         rest = {box: name for box, name in tiles.items() if box not in line.before}
-        first = split_tiles({box: tiles[box] for box in line.before}, cut(area, line.axis + 2, line.at), seen)
-        second = split_tiles(rest, cut(area, line.axis, line.at), seen)
+        before = {box: tiles[box] for box in line.before}
+        first = split_tiles(before, cut(area, line.axis + 2, line.at), options, seen)
+        second = split_tiles(rest, cut(area, line.axis, line.at), options, seen)
         if first is not None and second is not None:
             ratio = min(MAX_RATIO, max(MIN_RATIO, line.ratio))
-            changed = (ratio != line.ratio) + (line.axis != get_own_axis(area))
+            changed = (ratio != line.ratio) + (line.axis != get_own_axis(area, options.width_multiplier))
             yield first[0] + second[0] + changed, Split(line.axis, ratio, first[1], second[1])
 
 
-def get_own_axis(area: Box) -> int:
+def get_own_axis(area: Box, width_multiplier: float) -> int:
     """How Dwindle splits this area itself, at every change, unless preserve_split is on."""
-    return int(area[3] - area[1] > area[2] - area[0])
+    return int((area[3] - area[1]) * width_multiplier > area[2] - area[0])
 
 
 def find_lines(boxes: set[Box], area: Box) -> Iterator[Line]:
@@ -283,8 +301,10 @@ def unset_fullscreen(address: str) -> str:
     )
 
 
-def read_border() -> int:
-    """How far a tile's box lies inside the area Dwindle gave it. The outer gap is taken off the
-    monitor before the first split, so it is not part of that area."""
-    border = hypr.read_option("general:border_size").get("int", 0)
-    return border if isinstance(border, int) else 0
+def read_options() -> Options:
+    border = hypr.read_option("general:border_size").get("int")
+    multiplier = hypr.read_option("dwindle:split_width_multiplier").get("float")
+    return Options(
+        border if isinstance(border, int) else DEFAULTS.border,
+        multiplier if isinstance(multiplier, (int, float)) else DEFAULTS.width_multiplier,
+    )

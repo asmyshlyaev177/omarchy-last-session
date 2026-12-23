@@ -150,21 +150,25 @@ def build_terminal_command(pid: int, cls: str) -> str:
 
 def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
     binary, cwd_flag, exec_flag = config.TERMINALS[cls]
-    program = add_prompt(proc.find_descendant(terminal_pid, config.SHELLS), program_pid, program)
+    program = add_prompt(terminal_pid, program_pid, program)
     terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
     return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
 
 
-def add_prompt(shell: int | None, program_pid: int, program: list[str]) -> list[str]:
-    """The program, and then the shell whose prompt it was started at, so one that fails at
-    restore leaves its window or pane, and the layout, in place."""
-    if shell is not None and program_pid in proc.iter_descendants(shell):
-        argv = proc.read_cmdline(shell) or []
-        is_ours = argv[1:3] == ["-c", THEN_PROMPT] and any(name in config.SHELLS for name in argv[3:4])
-        # A launcher's own `sh -c` closes with its program.
-        if is_ours or "-c" not in argv:
-            name = argv[3] if is_ours else proc.read_comm(shell) or "sh"
-            return ["sh", "-c", THEN_PROMPT, name, *program]
+def add_prompt(top_pid: int, program_pid: int, program: list[str]) -> list[str]:
+    """The program, and then the shell at or under top_pid whose prompt it was started at, so one
+    that fails at restore leaves its window or pane, and the layout, in place."""
+    for pid in [top_pid, *proc.iter_descendants(top_pid)]:
+        shell = proc.read_comm(pid)
+        if shell not in config.SHELLS or program_pid not in proc.iter_descendants(pid):
+            continue
+        argv = proc.read_cmdline(pid) or []
+        if argv[1:3] == ["-c", THEN_PROMPT] and any(name in config.SHELLS for name in argv[3:4]):
+            shell = argv[3]
+        elif "-c" in argv:
+            # A launcher's own `sh -c` closes with its program.
+            continue
+        return ["sh", "-c", THEN_PROMPT, shell, *program]
     return program
 
 

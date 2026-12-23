@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -270,14 +271,11 @@ def pi_session(pid: int) -> str | None:
             continue
         try:
             modified = os.stat(os.path.join(folder, name)).st_mtime
-        except OSError:
+            created = datetime.strptime(match[1], "%Y-%m-%dT%H-%M-%S-%fZ").replace(tzinfo=timezone.utc)
+        except (OSError, ValueError):
             continue
-        if modified < started:
-            continue
-        created = (
-            datetime.strptime(match[1], "%Y-%m-%dT%H-%M-%S-%fZ").replace(tzinfo=timezone.utc).timestamp()
-        )
-        touched.append((modified, created, match[2]))
+        if modified >= started:
+            touched.append((modified, created.timestamp(), match[2]))
     if not touched:
         return None
     # A session created by this process is its own; another pi in the same
@@ -307,11 +305,14 @@ def read_pi_record(pid: int) -> str | None:
 
 
 def other_pi_in(cwd: str, pid: int) -> bool:
+    return any(other != pid and proc.read_cwd(other) == cwd for other in iter_processes("pi"))
+
+
+def iter_processes(comm: str) -> Iterator[int]:
     for path in glob.glob(f"{proc.PROC_ROOT}/[0-9]*"):
-        other = int(os.path.basename(path))
-        if other != pid and proc.read_comm(other) == "pi" and proc.read_cwd(other) == cwd:
-            return True
-    return False
+        pid = int(os.path.basename(path))
+        if proc.read_comm(pid) == comm:
+            yield pid
 
 
 def process_start(pid: int) -> float | None:
@@ -348,9 +349,16 @@ def codex_session(pid: int) -> str | None:
     """The one conversation a Codex process has open: from its writer locks, else from its
     rollout files. Left out are sub-agent threads it runs alongside, and a thread with no
     rollout: Codex locks one before the first message, and resuming it fails."""
-    if proc.read_comm(pid) != "codex":
+    if proc.read_comm(pid) != "codex" or (is_codex_server(pid) and count_codex_clients() > 1):
         return None
     home = agent_home(pid, "CODEX_HOME", "~/.codex").rstrip("/") + "/"
+    locks, rollouts = find_codex_threads(pid, home)
+    saved = {thread: rollouts.get(thread) or find_codex_rollout(home, thread) for thread in locks or rollouts}
+    return get_only({thread for thread, path in saved.items() if path and is_users_thread(path)})
+
+
+def find_codex_threads(pid: int, home: str) -> tuple[set[str], dict[str, str]]:
+    """The threads a Codex process has locked, and the rollout files it has open, by thread."""
     locks: set[str] = set()
     rollouts: dict[str, str] = {}
     for target in fd_targets(pid):
@@ -361,8 +369,18 @@ def codex_session(pid: int) -> str | None:
         rollout = CODEX_ROLLOUT.search(target)
         if rollout and target.startswith(home):
             rollouts[rollout[1]] = target
-    saved = {thread: rollouts.get(thread) or find_codex_rollout(home, thread) for thread in locks or rollouts}
-    return get_only({thread for thread, path in saved.items() if path and not is_codex_subagent(path)})
+    return locks, rollouts
+
+
+def is_codex_server(pid: int) -> bool:
+    """Codex's background server, a child of the first window that needed one. It holds the
+    conversations of every window that has none open itself, and nothing says whose is which."""
+    return "app-server" in (proc.read_cmdline(pid) or [])[1:2]
+
+
+def count_codex_clients() -> int:
+    others = [pid for pid in iter_processes("codex") if not is_codex_server(pid)]
+    return sum(not any(find_codex_threads(pid, "/")) for pid in others)
 
 
 LIVE_FINDERS = {
@@ -376,12 +394,26 @@ LIVE_FINDERS = {
 
 
 def live_session(agent: str, terminal_pid: int | None) -> str | None:
-    """The session the agent under this terminal has open now: the nearest process's, since an
-    agent can run another of its kind as a tool."""
+    """The session the agent under this terminal has open now."""
     finder = LIVE_FINDERS.get(agent)
     if terminal_pid is None or finder is None:
         return None
-    return next(filter(None, map(finder, proc.iter_descendants(terminal_pid))), None)
+    return next(filter(None, map(finder, iter_without_tools(terminal_pid))), None)
+
+
+def iter_without_tools(pid: int) -> Iterator[int]:
+    """pid and the processes under it, nearest first, without the agents another one runs as
+    tools: their sessions are not the one on screen, even when that one has none."""
+    inside: set[int] = set()
+    for current in [pid, *proc.iter_descendants(pid)]:
+        argv = proc.read_cmdline(current) or []
+        name = name_agent(argv)
+        if name and current in inside and not is_codex_server(current):
+            continue
+        # A script is a launcher, and the agent itself is its child.
+        if name and os.path.basename(argv[0]) == name:
+            inside.update(proc.iter_descendants(current))
+        yield current
 
 
 def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
@@ -389,16 +421,16 @@ def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
     what a pane of one runs, or that opens a new one when it has none yet."""
     finders = LIVE_FINDERS
     nearest: tuple[int, list[str]] | None = None
-    for current in [pid, *proc.iter_descendants(pid)]:
+    for current in iter_without_tools(pid):
         for agent, finder in finders.items():
             session = finder(current)
             if session:
-                return current, [agent, *build_session_arguments(agent, session)]
+                found = nearest[0] if nearest else current
+                return found, [agent, *build_session_arguments(agent, session)]
         name = name_interactive_agent(current) if nearest is None else None
         if name:
             nearest = current, [name]
-            # Codex's launcher is an agent by name too, and the session is its child's. Any other
-            # agent below is a tool.
+            # From here on only a launcher's child, or Codex's server, can have the session.
             finders = {agent: finder for agent, finder in finders.items() if agent == name}
     return nearest
 
@@ -406,13 +438,20 @@ def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
 def name_interactive_agent(pid: int) -> str | None:
     """The agent pid runs, unless its command line is a job to do, which must not run again."""
     argv = proc.read_cmdline(pid) or []
-    if argv and os.path.basename(argv[0]) in INTERPRETERS:
-        argv = argv[1:]
-    name = os.path.basename(argv[0]) if argv else ""
-    if name not in RESUMABLE or ONE_SHOT_OPTIONS.intersection(argv):
+    name = name_agent(argv)
+    if name is None or ONE_SHOT_OPTIONS.intersection(argv):
         return None
-    is_job = len(argv) > 1 and not argv[1].startswith("-") and argv[1] != "resume"
+    args = argv[1:] if os.path.basename(argv[0]) == name else argv[2:]
+    is_job = bool(args) and not args[0].startswith("-") and args[0] != "resume"
     return None if is_job else name
+
+
+def name_agent(argv: list[str]) -> str | None:
+    """The agent a command line runs, by itself or as a script."""
+    names = [os.path.basename(arg) for arg in argv[:2]]
+    if names and names[0] in INTERPRETERS:
+        names = names[1:]
+    return names[0] if names and names[0] in RESUMABLE else None
 
 
 def find_codex_rollout(home: str, thread: str) -> str | None:
@@ -420,18 +459,21 @@ def find_codex_rollout(home: str, thread: str) -> str | None:
     return paths[0] if len(paths) == 1 else None
 
 
-def is_codex_subagent(rollout: str) -> bool:
-    """A rollout whose session_meta names a parent thread or a sub-agent source."""
+def is_users_thread(rollout: str) -> bool:
+    """False for a sub-agent's rollout, whose session_meta names a parent thread or a sub-agent
+    source, and for one that cannot be opened, such as a deleted one: it cannot be resumed."""
     try:
         with files.open_regular_file(rollout) as f:
             first: Any = json.loads(f.readline())
-    except (OSError, ValueError):
+    except OSError:
         return False
+    except ValueError:
+        return True
     if not isinstance(first, dict):
-        return False
+        return True
     payload: Any = cast("dict[str, Any]", first).get("payload")
     if not isinstance(payload, dict):
-        return False
+        return True
     meta = cast("dict[str, Any]", payload)
     source: Any = meta.get("source")
-    return bool(meta.get("parent_thread_id")) or (isinstance(source, dict) and "subagent" in source)
+    return not meta.get("parent_thread_id") and not (isinstance(source, dict) and "subagent" in source)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from collections.abc import Sequence
 
 from omarchy_last_session import config, hypr, proc, relaunch
 from omarchy_last_session.restore import titles
@@ -15,14 +16,20 @@ Pairing = tuple[SavedWindow, str]
 Fit = tuple[int, float, bool]
 
 
-def pair_arrivals(pending: list[SavedWindow], arrivals: dict[str, hypr.Client]) -> list[Pairing]:
+def pair_arrivals(
+    pending: list[SavedWindow], arrivals: dict[str, hypr.Client], closed: Sequence[SavedWindow] = ()
+) -> list[Pairing]:
     """(entry, address) pairs, the closest fit first: paired in the order Hyprland
-    listed them, a window that barely fitted an entry took it from one that fitted it well."""
+    listed them, a window that barely fitted an entry took it from one that fitted it well.
+    A closed entry had its window already, and only another of the same app replaces that."""
+    entries = [*pending, *closed]
     fits: list[tuple[Fit, str, int]] = []
     for address, client in arrivals.items():
         live_argv = get_client_argv(client)
         fits += [
-            (score_fit(pending[i], client, live_argv), address, i) for i in find_candidates(pending, client)
+            (score_fit(entries[i], client, live_argv), address, i)
+            for i in find_candidates(entries, client)
+            if i < len(pending) or is_same_app(entries[i]["class"], client.get("class", ""))
         ]
     pairs: list[Pairing] = []
     paired_addresses: set[str] = set()
@@ -32,7 +39,7 @@ def pair_arrivals(pending: list[SavedWindow], arrivals: dict[str, hypr.Client]) 
             continue
         paired_addresses.add(address)
         paired_entries.add(index)
-        pairs.append((pending[index], address))
+        pairs.append((entries[index], address))
     return pairs
 
 

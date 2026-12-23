@@ -213,6 +213,15 @@ class AgentInAPane(unittest.TestCase):
         argv = self.render(50, {50: [51]}, {50: "bash", 51: "opencode"}, {50: ["bash"], 51: ["opencode"]})
         self.assertEqual(argv[-6:], ["--cwd=/repo", "sh", "-c", relaunch.THEN_PROMPT, "bash", "opencode"])
 
+    def test_one_typed_at_a_prompt_a_launcher_opened_leaves_that_prompt(self):
+        argv = self.render(
+            50,
+            {50: [51], 51: [52]},
+            {50: "sh", 51: "fish", 52: "opencode"},
+            {50: ["sh", "-c", "cd /repo; fish"], 51: ["fish"], 52: ["opencode"]},
+        )
+        self.assertEqual(argv[-5:], ["sh", "-c", relaunch.THEN_PROMPT, "fish", "opencode"])
+
     def test_one_the_pane_was_opened_with_is_started_directly(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
         self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])

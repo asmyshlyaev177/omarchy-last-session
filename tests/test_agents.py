@@ -197,10 +197,11 @@ class AgentResume(unittest.TestCase):
             mock.patch.object(agents.proc, "list_children", side_effect=lambda pid: [42] if pid == 1 else []),
             mock.patch.object(agents.proc, "is_host_process", return_value=True),
             mock.patch.object(agents.proc, "read_comm", return_value="codex"),
-            mock.patch.object(agents, "find_codex_rollout", side_effect=lambda home, thread: f"/{thread}"),
+            mock.patch.object(agents, "find_codex_rollout", return_value=os.path.join(directory, "rollout")),
         ):
             descriptors = Path(directory) / "42" / "fd"
             descriptors.mkdir(parents=True)
+            (Path(directory) / "rollout").touch()
             (descriptors / "3").symlink_to(f"/account/thread-writer-locks/{thread}.lock")
             (descriptors / "4").symlink_to(f"/unrelated/{other}.lock")
             (descriptors / "6").symlink_to("/account/thread-writer-locks/index.lock")
@@ -342,14 +343,53 @@ class LiveSessions(unittest.TestCase):
         self.process(13, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], argv=["agy"])
         self.assertEqual(agents.find_in_terminal(10), (12, ["opencode"]))
 
+    def test_a_tools_session_is_not_that_of_an_agent_without_one(self):
+        for number, argv in enumerate((["codex"], ["codex", "tidy up"]), 1):
+            with self.subTest(argv):
+                pid = number * 100
+                home, rollout = self.write_rollout(GROK_ID)
+                environ = {"CODEX_HOME": str(home)}
+                self.process(pid, "foot", children=[pid + 1])
+                self.process(pid + 1, "codex", children=[pid + 2], environ=environ, argv=argv)
+                self.process(pid + 2, "bash", children=[pid + 3], argv=["bash", "-c", "codex exec x"])
+                self.process(
+                    pid + 3, "node", children=[pid + 4], argv=["node", "/usr/bin/codex", "exec", "x"]
+                )
+                self.process(
+                    pid + 4, "codex", fds=[rollout], environ=environ, argv=["/opt/codex", "exec", "x"]
+                )
+                self.assertIsNone(agents.live_session("codex", pid))
+                expected = (pid + 1, ["codex"]) if argv == ["codex"] else None
+                self.assertEqual(agents.find_in_terminal(pid), expected)
+
+    def test_a_codex_server_has_a_windows_session_only_while_it_serves_no_other(self):
+        """It came back in two windows: the one that had it, and the one that had started the server."""
+        home, rollout = self.write_rollout(GROK_ID)
+        environ = {"CODEX_HOME": str(home)}
+        self.process(10, "foot", children=[11])
+        self.process(11, "codex", children=[12], environ=environ, argv=["codex", "resume"])
+        self.process(12, "codex", fds=[rollout], environ=environ, argv=["/opt/codex", "app-server"])
+        lock = f"{home}/thread-writer-locks/{PI_ID}.lock"
+        self.process(21, "codex", fds=[lock], environ=environ, argv=["codex"])
+        self.assertEqual(agents.live_session("codex", 10), GROK_ID)
+        self.assertEqual(agents.find_in_terminal(10), (11, ["codex", "resume", GROK_ID]))
+        self.process(31, "codex", environ=environ, argv=["codex", "resume", GROK_ID])
+        self.assertIsNone(agents.live_session("codex", 10))
+        self.assertEqual(agents.find_in_terminal(10), (11, ["codex"]))
+
     def test_a_launchers_child_has_the_session(self):
         """Codex installed by npm: node runs its launcher, which runs the binary."""
-        home = self.home / ".codex"
-        rollout = f"{home}/sessions/2026/12/20/rollout-2026-12-20T15-00-00-{GROK_ID}.jsonl"
+        home, rollout = self.write_rollout(GROK_ID)
         self.process(10, "foot", children=[11])
         self.process(11, "node", argv=["node", "/usr/bin/codex"], children=[12])
         self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)}, argv=["codex"])
-        self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
+        self.assertEqual(agents.find_in_terminal(10), (11, ["codex", "resume", GROK_ID]))
+
+    def test_an_agent_that_is_a_script_is_not_taken_for_the_other_kind_it_runs(self):
+        self.process(10, "foot", children=[11])
+        self.process(11, "node", argv=["node", "/usr/bin/copilot"], children=[12])
+        self.process(12, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], argv=["agy"])
+        self.assertEqual(agents.find_in_terminal(10), (11, ["copilot"]))
 
     def test_a_codex_thread_that_was_never_saved_is_not_resumed(self):
         """Codex locks a thread before the first message; `codex resume` with it closed the terminal."""
@@ -441,8 +481,7 @@ class LiveSessions(unittest.TestCase):
         self.assertIsNone(agents.live_session("pi", 10))
 
     def test_codex_falls_back_to_the_one_rollout_it_has_open(self):
-        codex_home = self.home / ".codex"
-        rollout = f"{codex_home}/sessions/2026/12/19/rollout-2026-12-19T18-39-29-{GROK_ID}.jsonl"
+        codex_home, rollout = self.write_rollout(GROK_ID)
         self.process(10, "foot", children=[11])
         self.process(11, "codex", fds=[rollout], environ={"CODEX_HOME": str(codex_home)})
         self.assertEqual(agents.live_session("codex", 10), GROK_ID)
@@ -479,18 +518,35 @@ class LiveSessions(unittest.TestCase):
         )
         self.assertEqual(agents.live_session("codex", 10), GROK_ID)
 
+    def test_a_deleted_codex_conversation_is_not_resumed(self):
+        """The process keeps the file open, and the kernel adds " (deleted)" to its name."""
+        home, rollout = self.write_rollout(GROK_ID)
+        os.unlink(rollout)
+        self.process(10, "foot", children=[11])
+        self.process(11, "codex", fds=[f"{rollout} (deleted)"], environ={"CODEX_HOME": str(home)})
+        self.assertIsNone(agents.live_session("codex", 10))
+
+    def write_rollout(self, thread):
+        home = self.home / ".codex"
+        rollout = home / "sessions" / "2026" / "12" / "20" / f"rollout-2026-12-20T15-00-00-{thread}.jsonl"
+        rollout.parent.mkdir(parents=True, exist_ok=True)
+        rollout.touch()
+        return home, str(rollout)
+
     def test_a_rollout_that_says_nothing_of_a_parent_is_the_users_own(self):
         path = self.home / "rollout.jsonl"
         self.home.mkdir()
         for text in ("", "[]\n", "{}\n", '{"payload": 1}\n', '{"payload": {"source": "cli"}}\n'):
             with self.subTest(text):
                 path.write_text(text)
-                self.assertFalse(agents.is_codex_subagent(str(path)))
+                self.assertTrue(agents.is_users_thread(str(path)))
 
     def test_pi_resuming_an_older_session_has_the_one_it_wrote_last(self):
         folder = self.pi_setup(11, 405)
         self.process(10, "foot", children=[11])
         (folder / "notes.txt").touch()
+        # No such month: reading it as a date stopped every save.
+        (folder / f"2001-13-09T01-53-26-000Z_{GROK_ID}.jsonl").touch()
         # Deleted between listing it and reading it.
         (folder / f"2001-09-09T01-53-26-000Z_{GROK_ID}.jsonl").symlink_to("gone")
         self.assertIsNone(agents.live_session("pi", 10))

@@ -56,6 +56,15 @@ class RestoreSweep(RestoreHarness):
         placed = self.place_late([(closed, "0xa")], pending, self.late_window("foot", "mail"))
         self.assertEqual((placed, pending), ([(waiting, "0xb")], []))
 
+    def test_a_closed_window_of_another_app_does_not_keep_one_from_its_entry(self):
+        """Both ran the browser's program, and the closed web app had the likelier title."""
+        chat = saved_window("chrome-chat.example.com__-Default", ws=4, cmd="chromium --app=x")
+        news = saved_window("chromium", ws=2, cmd="chromium --profile-directory=Default")
+        pending = [{**news, "title": "News"}]
+        late = self.late_window("chromium-browser", "Chat")
+        placed = self.place_late([({**chat, "title": "Chat"}, "0xa")], pending, late, ["chromium"])
+        self.assertEqual(([entry["class"] for entry, _ in placed], pending), (["chromium"], []))
+
     def test_a_closed_window_is_replaced_only_by_one_of_its_own_app(self):
         for closed, late, program, is_replaced in (
             ("chromium", "chromium-browser", "/usr/lib/chromium/chromium", True),

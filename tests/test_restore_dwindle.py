@@ -39,7 +39,7 @@ def boxes(places):
 
 class BuildTree(unittest.TestCase):
     def test_every_tile_of_a_real_desktop_has_its_split(self):
-        tree = dwindle.build_tree(boxes(DESKTOP), 2)
+        tree = dwindle.build_tree(boxes(DESKTOP), dwindle.Options(2))
         self.assertEqual(sorted(dwindle.list_tiles(tree)), sorted(DESKTOP))
         self.assertEqual((tree.axis, tree.first), (0, "claude"))
         self.assertAlmostEqual(tree.ratio, 1, places=1)
@@ -48,7 +48,7 @@ class BuildTree(unittest.TestCase):
         self.assertEqual(set(dwindle.list_tiles(tree.second.second)), {"shell", "hey", "basecamp"})
 
     def test_a_grid_in_a_corner_has_its_splits(self):
-        tree = dwindle.build_tree(boxes(GRID_DESKTOP), 2)
+        tree = dwindle.build_tree(boxes(GRID_DESKTOP), dwindle.Options(2))
         self.assertEqual((tree.axis, tree.first), (0, "t3code"))
         self.assertEqual((tree.second.axis, tree.second.first), (1, "codex"))
         grid = tree.second.second
@@ -59,7 +59,7 @@ class BuildTree(unittest.TestCase):
         self.assertEqual(kept, tree._replace(second=grid))
 
     def test_a_split_keeps_its_ratio(self):
-        tree = dwindle.build_tree({"a": (2, 2, 298, 98), "b": (302, 2, 398, 98)}, 2)
+        tree = dwindle.build_tree({"a": (2, 2, 298, 98), "b": (302, 2, 398, 98)}, dwindle.Options(2))
         self.assertEqual(tree, dwindle.Split(0, 1.5, "a", "b"))
 
     def test_ends_that_only_nearly_line_up_are_not_the_split(self):
@@ -84,6 +84,14 @@ class BuildTree(unittest.TestCase):
                     for y in (0, 1)
                 }
                 self.assertEqual(dwindle.build_tree(grid).axis, axis)
+
+    def test_a_grid_is_split_the_way_dwindle_would_at_the_users_width_multiplier(self):
+        grid = {"a": (0, 0, 150, 100), "b": (150, 0, 300, 100), "c": (0, 100, 150, 200)}
+        grid["d"] = (150, 100, 300, 200)
+        for multiplier, axis in ((1, 0), (2, 1)):
+            with self.subTest(multiplier=multiplier):
+                options = dwindle.Options(width_multiplier=multiplier)
+                self.assertEqual(dwindle.build_tree(grid, options).axis, axis)
 
     def test_columns_are_split_so_that_dwindle_keeps_every_split(self):
         """The even split comes first, but leaves two columns in an area Dwindle would stack."""
@@ -110,7 +118,7 @@ class BuildTree(unittest.TestCase):
         self.assertIsNone(dwindle.build_tree(pinwheel))
 
     def test_a_missing_tile_leaves_the_others_their_splits(self):
-        tree = dwindle.build_tree(boxes(DESKTOP), 2)
+        tree = dwindle.build_tree(boxes(DESKTOP), dwindle.Options(2))
         kept = dwindle.keep_tiles(tree, set(DESKTOP) - {"claude", "grok"})
         self.assertEqual(
             kept, tree.second._replace(first=dwindle.keep_tiles(tree.second.first, set(DESKTOP) - {"grok"}))
@@ -152,6 +160,13 @@ class Restore(unittest.TestCase):
     def test_tiles_already_in_place_are_left_alone(self):
         saved = self.desktop(DESKTOP)
         self.assertEqual(self.restore(saved, self.pair(saved), self.windows(DESKTOP)), [])
+
+    def test_the_settings_are_hyprlands_or_else_its_defaults(self):
+        answers = {"general:border_size": {"int": 3}, "dwindle:split_width_multiplier": {"float": 1.5}}
+        with mock.patch.object(hypr, "read_option", side_effect=answers.get):
+            self.assertEqual(dwindle.read_options(), (3, 1.5))
+        with mock.patch.object(hypr, "read_option", return_value={}):
+            self.assertEqual(dwindle.read_options(), (0, 1))
 
     def test_two_swapped_windows_are_split_again_in_one_request(self):
         places = {"left": (0, 0, 100, 100), "right": (110, 0, 100, 100)}
