@@ -919,6 +919,38 @@ class LiveRestore(unittest.TestCase):
         # A group's bar is not part of the box it reports, so its split can be off by its height.
         self.assert_boxes_match(after, before, slack=30)
 
+    def test_a_terminal_whose_program_fails_at_restore_keeps_its_tile(self):
+        """An agent typed at a prompt: started again at one login, failing at the next."""
+        c = self.comp
+        c.boot(MONITORS)
+        opened = self.open_uneven_tiles()
+        prompt = os.path.join(self.work, "prompt")
+        with open(prompt, "w") as f:
+            f.write("agy\n")
+        starts = os.path.join(c.home, ".agy-starts")
+
+        def count_starts():
+            with open(starts) as f:
+                return len(f.readlines())
+
+        c.dispatch(f"hl.dsp.focus({{ window = {opened['d']} }})")
+        c.open_window(f"foot -D {self.project} bash --rcfile {prompt} -i")
+        wait_for(lambda: os.path.exists(starts), "the agent to start")
+        before = self.tile_boxes()
+        self.snapshot("shutdown", "state")
+        self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
+        self.assertEqual(count_starts(), 2)
+        self.assert_boxes_match(self.tile_boxes(), before)
+
+        saved = self.snapshot("shutdown", "state")
+        command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
+        self.assertEqual(shlex.split(command)[-3:], ["bash", "-c", "agy; exec bash"])
+        with open(os.path.join(c.home, ".agy-fails"), "w"):
+            pass
+        self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
+        self.assertEqual(count_starts(), 3)
+        self.assert_boxes_match(self.tile_boxes(), before)
+
     def test_any_dwindle_arrangement_can_be_split_again(self):
         """Random ones, one after another, in one compositor that has to live through them."""
         c = self.comp

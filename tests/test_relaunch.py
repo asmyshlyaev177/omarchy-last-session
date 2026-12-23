@@ -2,6 +2,7 @@
 real machine."""
 
 import os
+import shlex
 import tempfile
 import unittest
 from unittest import mock
@@ -362,8 +363,11 @@ class SandboxedWindows(DesktopDirCase):
 class AgentInATerminal(unittest.TestCase):
     """An agent typed at a prompt, not opened from Omarchy's menu."""
 
-    def relaunch(self, cls, is_installed=True):
+    def relaunch(self, cls, is_installed=True, shell=("bash",)):
         with (
+            mock.patch.object(relaunch.agents, "descendants", return_value=[77] if shell else []),
+            mock.patch.object(proc, "read_comm", return_value="bash"),
+            mock.patch.object(proc, "read_cmdline", return_value=list(shell)),
             mock.patch.object(
                 proc, "find_descendant", side_effect=lambda pid, names: 99 if "bash" in names else None
             ),
@@ -377,13 +381,43 @@ class AgentInATerminal(unittest.TestCase):
             return relaunch.build_relaunch_command(client(cls))
 
     def test_it_reopens_its_session_in_its_own_directory(self):
-        self.assertEqual(self.relaunch("foot"), "foot -D /cwd/77 claude --resume id")
         self.assertEqual(
-            self.relaunch("Alacritty"), "alacritty --working-directory /cwd/77 -e claude --resume id"
+            shlex.split(self.relaunch("foot")),
+            ["foot", "-D", "/cwd/77", "bash", "-c", "claude --resume id; exec bash"],
         )
+        self.assertEqual(
+            shlex.split(self.relaunch("Alacritty"))[-4:],
+            ["-e", "bash", "-c", "claude --resume id; exec bash"],
+        )
+
+    def test_a_restored_one_is_saved_the_same_again(self):
+        first = shlex.split(self.relaunch("foot"))
+        self.assertEqual(shlex.split(self.relaunch("foot", shell=first[-3:])), first)
+
+    def test_one_no_prompt_started_closes_with_its_program(self):
+        plain = "foot -D /cwd/77 claude --resume id"
+        self.assertEqual(self.relaunch("foot", shell=()), plain)
+        self.assertEqual(self.relaunch("foot", shell=("bash", "-c", "claude; read")), plain)
 
     def test_one_that_is_not_on_path_leaves_the_shell(self):
         self.assertEqual(self.relaunch("foot", is_installed=False), "foot -D /cwd/99")
+
+
+class TuiAtAPrompt(unittest.TestCase):
+    def test_it_goes_back_to_the_shell_it_was_typed_in(self):
+        tree, comms = {1234: [99], 99: [77]}, {77: "nvim", 99: "fish"}
+        argvs = {77: ["nvim", "my notes.md"], 99: ["/usr/bin/fish"]}
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=True),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=comms.get),
+            mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
+            mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
+        ):
+            cmd = relaunch.build_relaunch_command(client("foot", pid=1234))
+        self.assertEqual(
+            shlex.split(cmd), ["foot", "-D", "/cwd/77", "fish", "-c", "nvim 'my notes.md'; exec fish"]
+        )
 
 
 class SandboxedTui(unittest.TestCase):

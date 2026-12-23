@@ -128,6 +128,13 @@ class EvalReporting(unittest.TestCase):
         self.assertIn("no reply", err)
 
 
+class ReadOption(unittest.TestCase):
+    def test_an_option_this_hyprland_lacks_is_empty(self):
+        for reply, option in (('{"int": 2}', {"int": 2}), ("no such option", {}), ("[]", {})):
+            with self.subTest(reply), mock.patch.object(hypr, "_request", return_value=reply):
+                self.assertEqual(hypr.read_option("general:border_size"), option)
+
+
 class ShownTabs(unittest.TestCase):
     """Read through the Lua REPL: hyprctl's JSON reports none of a group's tabs as
     visible while another window is fullscreen over it, as a game was over Steam's."""

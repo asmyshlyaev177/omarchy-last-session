@@ -112,7 +112,7 @@ Delete that link when you remove the plugin.
 
 - Dwindle tiles return to their places and sizes. A window that does not come back leaves its room to its neighbour, and one that was not saved is tiled last. A fullscreen window is tiled last too, then made fullscreen again.
 - Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
-- An agent reopens its conversation once it has one, which for most is after the first message; before that it opens a new session, and Codex its session picker. OpenCode and Kilo reopen a conversation only when they were started with its ID. One started by typing its name in a terminal reopens without the options it was given, and its terminal closes when it exits.
+- An agent reopens its conversation once it has one, which for most is after the first message; before that it opens a new session, or Codex its session picker when opened from Omarchy's menu. OpenCode and Kilo reopen a conversation only when they were started with its ID. One started by typing its name in a terminal reopens without the options it was given, and leaves you at the prompt when it exits.
 - For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - An Electron app that restarted itself, after an update or a changed setting, reopens through its app menu entry, without the arguments it was started with.

@@ -99,6 +99,8 @@ Omarchy shell plugin that saves the open windows and reopens them after a reboot
 - A splash screen or a sign-in window can take an app's saved entry and close. `sweep.follow_replaced_windows` gives the entry to a window of the app that turned up since, when the sweep ends.
 - Where each agent's open session shows: Claude Code writes `sessions/<pid>.json`; Antigravity holds `presence/<id>.lock` open, Grok `sessions/<cwd>/<id>/events.jsonl`, Copilot `session-state/<id>/inuse.<pid>.hold`, and Codex a writer lock or, in the Arch package, its rollout file. Antigravity and Grok have none until the first message. Copilot's process is named `MainThread` (all 2026-12-20 to 2026-12-22).
 - Codex's approval reviewer runs as a sub-agent with a rollout of its own open in the same process. Its first line names a `parent_thread_id`, so `agents.is_codex_subagent` leaves it out.
+- Codex locks a thread, and Claude Code can record an ID, before the first message, and neither can resume it: `codex resume` with such an ID prints "No saved session found" and exits 1 (Codex CLI, 2026-12-22). So `agents` takes an ID only with a rollout or transcript on disk, and an agent without one is started by its name alone, unless its command line was a job (`codex exec`, `claude -p`), which must not run twice.
+- A terminal closes with the program it was given, and Dwindle hands its room to the neighbours, so one failed resume moved every tile beside it (desktop reboot, 2026-12-22). `relaunch.build_program_command` runs a program that was typed at a prompt as `<shell> -c '<program>; exec <shell>'`: the window outlives the program and holds a prompt, as before the reboot. One a launcher started without a prompt still closes with its program.
 - pi records no pid and keeps no file open, and writes `<start>_<id>.jsonl` only after the first message, so two started in one directory in the same second cannot be told apart from outside. `extensions/pi-session.ts` records the ID by pid; without it `agents.pi_session` goes by the times of the files.
 - Omarchy's launcher refuses `--session` for Grok and Copilot, so they are relaunched as their own commands. A pi on a local model is relaunched with `omarchy-agent --local-model`, which starts the model's server.
 - Save reads Scrolling seats, window geometry and focus in one REPL request. Restore checks each workspace's live column order for the effective direction rather than assuming the global direction applies. Only complete, ungrouped, non-fullscreen workspaces that show a rightward layout are reconstructed. A floating window having focus does not block reconstruction, but then there is no saved tile to anchor the viewport. Moving the viewport can change the focused row, so one compositor request inhibits scrolling, refocuses the saved tile and releases inhibition before a workspace switch can intervene.
@@ -118,7 +120,7 @@ Omarchy shell plugin that saves the open windows and reopens them after a reboot
 ## Verification
 
 ```sh
-python3 -m unittest discover -s tests                                  # 704 tests, about nine seconds
+python3 -m unittest discover -s tests                                  # 712 tests, about nine seconds
 uv run --no-project --python 3.9 python -m unittest discover -s tests  # the CI's 3.9 leg
 uvx ruff check . && uvx ruff format --check .                          # config in pyproject.toml
 uvx mypy==1.19.1                                                       # strict, config in pyproject.toml

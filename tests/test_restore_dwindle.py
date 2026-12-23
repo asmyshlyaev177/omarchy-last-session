@@ -20,6 +20,17 @@ DESKTOP = {
     "grok": (1202, 282, 386, 224),
     "basecamp": (1202, 520, 386, 468),
 }
+# The same desktop at the next reboot, with a small grid in one corner.
+GRID_DESKTOP = {
+    "t3code": (12, 38, 781, 950),
+    "codex": (807, 38, 781, 468),
+    "claude": (807, 520, 184, 225),
+    "spotify": (807, 759, 184, 229),
+    "aether": (1005, 520, 183, 225),
+    "shell": (1005, 759, 183, 229),
+    "work": (1202, 520, 386, 225),
+    "agy": (1202, 759, 386, 229),
+}
 
 
 def boxes(places):
@@ -34,6 +45,17 @@ class BuildTree(unittest.TestCase):
         self.assertAlmostEqual(tree.ratio, 1, places=1)
         self.assertEqual(tree.second.axis, 0)
         self.assertEqual(set(dwindle.list_tiles(tree.second.first)), {"codex", "agy", "shell", "hey"})
+
+    def test_a_grid_in_a_corner_has_its_splits(self):
+        tree = dwindle.build_tree(boxes(GRID_DESKTOP), 2)
+        self.assertEqual((tree.axis, tree.first), (0, "t3code"))
+        self.assertEqual((tree.second.axis, tree.second.first), (1, "codex"))
+        grid = tree.second.second
+        self.assertEqual((grid.axis, dwindle.list_tiles(grid.second)), (0, ["work", "agy"]))
+        self.assertEqual(set(dwindle.list_tiles(grid.first)), {"claude", "spotify", "aether", "shell"})
+        # A window that did not come back leaves its room to the grid, whose splits stay.
+        kept = dwindle.keep_tiles(tree, set(GRID_DESKTOP) - {"codex"})
+        self.assertEqual(kept, tree._replace(second=grid))
 
     def test_a_split_keeps_its_ratio(self):
         tree = dwindle.build_tree({"a": (2, 2, 298, 98), "b": (302, 2, 398, 98)}, 2)

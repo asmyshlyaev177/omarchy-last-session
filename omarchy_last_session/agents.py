@@ -42,6 +42,10 @@ RESUME_ARGUMENTS = {
     "grok": ["--resume", "{}"],
     "pi": ["--session", "{}"],
 }
+# What runs an agent that is a script, so the agent's own name comes second.
+INTERPRETERS = {"bash", "bun", "node", "sh"}
+# Options that answer one prompt and exit.
+ONE_SHOT_OPTIONS = {"-p", "--print"}
 UUID = re.compile(hypr.CODEX_UUID)
 AGY_PRESENCE = re.compile(rf"/antigravity-cli/presence/({hypr.CODEX_UUID})\.lock")
 GROK_EVENTS = re.compile(rf"/sessions/[^/]+/({hypr.CODEX_UUID})/events\.jsonl")
@@ -226,7 +230,11 @@ def claude_session(pid: int) -> str | None:
         return None
     fields = cast("dict[str, Any]", record)
     session = fields.get("sessionId") if fields.get("pid") == pid else None
-    return session if isinstance(session, str) and UUID.fullmatch(session) else None
+    if not isinstance(session, str) or not UUID.fullmatch(session):
+        return None
+    # It has an ID before the first message, and resuming one with no transcript fails.
+    transcript = os.path.join(glob.escape(home), "projects", "*", f"{session}.jsonl")
+    return session if glob.glob(transcript) else None
 
 
 def agy_session(pid: int) -> str | None:
@@ -386,7 +394,8 @@ def codex_thread(terminal_pid: int | None) -> str | None:
 
 def codex_session(pid: int) -> str | None:
     """The one conversation a Codex process has open: from its writer locks, else from its
-    rollout files. Sub-agent threads it runs alongside are left out."""
+    rollout files. Left out are sub-agent threads it runs alongside, and a thread with no
+    rollout: Codex locks one before the first message, and resuming it fails."""
     if proc.read_comm(pid) != "codex":
         return None
     home = agent_home(pid, "CODEX_HOME", "~/.codex").rstrip("/") + "/"
@@ -400,24 +409,38 @@ def codex_session(pid: int) -> str | None:
         rollout = CODEX_ROLLOUT.search(target)
         if rollout and target.startswith(home):
             rollouts[rollout[1]] = target
-    shown = {
-        thread
-        for thread in locks or set(rollouts)
-        if not is_codex_subagent(rollouts.get(thread) or find_codex_rollout(home, thread))
-    }
+    saved = {thread: rollouts.get(thread) or find_codex_rollout(home, thread) for thread in locks or rollouts}
+    shown = {thread for thread, rollout in saved.items() if rollout and not is_codex_subagent(rollout)}
     return next(iter(shown)) if len(shown) == 1 else None
 
 
 def find_in_terminal(terminal_pid: int) -> tuple[int, list[str]] | None:
-    """(pid, command that reopens its session) of the agent someone started in a terminal. The
-    nearest one: an agent can run another as a tool."""
+    """(pid, command that reopens its session) of the agent someone started in a terminal, or
+    that opens a new one when it has none yet. The nearest one: an agent can run another as a tool."""
     finders = {**LIVE_FINDERS, "codex": codex_session}
-    for pid in descendants(terminal_pid):
+    pids = descendants(terminal_pid)
+    for pid in pids:
         for agent, finder in finders.items():
             session = finder(pid)
             if session:
                 return pid, [agent, *(arg.format(session) for arg in RESUME_ARGUMENTS[agent])]
+    for pid in pids:
+        name = name_interactive_agent(pid)
+        if name:
+            return pid, [name]
     return None
+
+
+def name_interactive_agent(pid: int) -> str | None:
+    """The agent pid runs, unless its command line is a job to do, which must not run again."""
+    argv = proc.read_cmdline(pid) or []
+    if argv and os.path.basename(argv[0]) in INTERPRETERS:
+        argv = argv[1:]
+    name = os.path.basename(argv[0]) if argv else ""
+    if name not in RESUMABLE or ONE_SHOT_OPTIONS.intersection(argv):
+        return None
+    is_job = len(argv) > 1 and not argv[1].startswith("-") and argv[1] != "resume"
+    return None if is_job else name
 
 
 def find_codex_rollout(home: str, thread: str) -> str | None:

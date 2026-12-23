@@ -183,6 +183,7 @@ class AgentResume(unittest.TestCase):
             mock.patch.object(agents.proc, "list_children", side_effect=lambda pid: [42] if pid == 1 else []),
             mock.patch.object(agents.proc, "is_host_process", return_value=True),
             mock.patch.object(agents.proc, "read_comm", return_value="codex"),
+            mock.patch.object(agents, "find_codex_rollout", side_effect=lambda home, thread: f"/{thread}"),
         ):
             descriptors = Path(directory) / "42" / "fd"
             descriptors.mkdir(parents=True)
@@ -255,9 +256,10 @@ class LiveSessions(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0):
+    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0, argv=()):
         directory = self.proc / str(pid)
         (directory / "fd").mkdir(parents=True)
+        (directory / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
         (directory / "comm").write_text(comm + "\n")
         (directory / "environ").write_bytes(
             b"\0".join(f"{k}={v}".encode() for k, v in (environ or {}).items())
@@ -276,6 +278,10 @@ class LiveSessions(unittest.TestCase):
         (claude_home / "sessions" / "11.json").write_text(json.dumps({"pid": 11, "sessionId": CLAUDE_ID}))
         self.process(10, "foot", children=[11])
         self.process(11, "claude", environ={"CLAUDE_CONFIG_DIR": str(claude_home)})
+        # It has an ID before the first message, and `claude --resume` fails without a transcript.
+        self.assertIsNone(agents.live_session("claude", 10))
+        (claude_home / "projects" / "-work").mkdir(parents=True)
+        (claude_home / "projects" / "-work" / f"{CLAUDE_ID}.jsonl").touch()
         self.assertEqual(agents.live_session("claude", 10), CLAUDE_ID)
         (claude_home / "sessions" / "11.json").write_text(json.dumps({"pid": 99, "sessionId": CLAUDE_ID}))
         self.assertIsNone(agents.live_session("claude", 10))
@@ -320,6 +326,45 @@ class LiveSessions(unittest.TestCase):
         self.process(11, "bash", children=[12])
         self.process(12, "codex", fds=[rollout], environ={"CODEX_HOME": str(home)})
         self.assertEqual(agents.find_in_terminal(10), (12, ["codex", "resume", GROK_ID]))
+
+    def test_a_codex_thread_that_was_never_saved_is_not_resumed(self):
+        """Codex locks a thread before the first message; `codex resume` with it closed the terminal."""
+        home = self.home / ".codex"
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash", children=[12])
+        self.process(
+            12,
+            "codex",
+            fds=[f"{home}/thread-writer-locks/{GROK_ID}.lock"],
+            environ={"CODEX_HOME": str(home)},
+            argv=["codex", "-c", "check_for_update_on_startup=false"],
+        )
+        self.assertIsNone(agents.codex_thread(10))
+        self.assertEqual(agents.find_in_terminal(10), (12, ["codex"]))
+
+    def test_an_agent_with_no_conversation_opens_a_new_one(self):
+        for number, argv in enumerate(
+            (["/usr/lib/claude-code/claude"], ["opencode"], ["/bin/sh", "/usr/bin/pi"], ["codex", "resume"]),
+            1,
+        ):
+            with self.subTest(argv):
+                pid = number * 100
+                self.process(pid, "foot", children=[pid + 1])
+                self.process(pid + 1, "bash", children=[pid + 2], argv=["bash"])
+                self.process(pid + 2, "agent", argv=argv)
+                name = next(
+                    os.path.basename(arg) for arg in argv if os.path.basename(arg) in agents.RESUMABLE
+                )
+                self.assertEqual(agents.find_in_terminal(pid), (pid + 2, [name]))
+
+    def test_an_agent_given_a_job_is_not_run_again(self):
+        for number, argv in enumerate(
+            (["codex", "exec", "tidy up"], ["claude", "-p", "tidy"], ["vim", "pi"]), 1
+        ):
+            with self.subTest(argv):
+                self.process(number * 100, "foot", children=[number * 100 + 1])
+                self.process(number * 100 + 1, "agent", argv=argv)
+                self.assertIsNone(agents.find_in_terminal(number * 100))
 
     def test_a_terminal_without_an_agent_has_none(self):
         self.process(10, "foot", children=[11])

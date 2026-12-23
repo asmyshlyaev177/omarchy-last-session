@@ -127,19 +127,33 @@ def get_web_app_name(url: str) -> str:
 def build_terminal_command(pid: int, cls: str) -> str:
     """A terminal's command line says nothing about its contents: relaunch the TUI or agent it
     was running in that one's directory, else reopen in the shell's."""
-    binary, cwd_flag, exec_flag = config.TERMINALS[cls]
+    binary, cwd_flag, _ = config.TERMINALS[cls]
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
     if tui is not None and tui_argv:
-        argv = build_terminal_argv(binary, cwd_flag, proc.read_cwd(tui) or HOME)
-        return shlex.join(argv + ([exec_flag] if exec_flag else []) + tui_argv)
+        return build_program_command(pid, cls, tui, tui_argv)
     agent = agents.find_in_terminal(pid)
     if agent is not None and is_runnable(agent[1][0]):
-        argv = build_terminal_argv(binary, cwd_flag, proc.read_cwd(agent[0]) or HOME)
-        return shlex.join(argv + ([exec_flag] if exec_flag else []) + agent[1])
+        return build_program_command(pid, cls, *agent)
     shell = proc.find_descendant(pid, config.SHELLS)
     cwd = (proc.read_cwd(shell) if shell else None) or proc.read_cwd(pid) or HOME
     return shlex.join(build_terminal_argv(binary, cwd_flag, cwd))
+
+
+def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
+    """The terminal running the program. One started at a prompt gets its shell back when it
+    exits, so a program that fails at restore leaves its window, and the layout, in place."""
+    binary, cwd_flag, exec_flag = config.TERMINALS[cls]
+    shell = proc.find_descendant(terminal_pid, config.SHELLS)
+    if shell is not None and program_pid in agents.descendants(shell):
+        name = proc.read_comm(shell) or ""
+        back_to_prompt = f"; exec {shlex.quote(name)}"
+        argv = proc.read_cmdline(shell) or []
+        # A launcher's `sh -c` closes with its program; the plugin's own ends in a prompt.
+        if "-c" not in argv or argv[-1].endswith(back_to_prompt):
+            program = [name, "-c", shlex.join(program) + back_to_prompt]
+    terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
+    return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
 
 
 def read_tui_argv(pid: int) -> list[str]:
