@@ -175,6 +175,7 @@ Comments explain what a name cannot. No comment restates the line under it, no d
 - Without `OLS_VM=1`, the host's crash handler reports a compositor that segfaults in the container as if it were the desktop's, core limit or not. In the VM nothing reaches the host (2026-12-22).
 - `tests/integration/bin` holds the stand-in apps: a browser, an editor, Steam, an office suite and Omarchy's web app launcher. Each reproduces one shape restore has to handle, taken from what the real app does on this desktop.
 - Every session file `test_kitty.py` expects was replayed into a real kitty and the instance it built compared with the one it came from, so those shapes are what kitty does. Re-check against a real kitty before changing one.
+- A shell sets its kitty tab's title some time after the pane opens, and more than once, so `kitty_shape` compares only titles the user gave. Comparing them all failed now and then on a busy machine, and always with `sleep 3` in the shell's rc file (2026-12-22).
 
 ## Trying a change on this desktop
 

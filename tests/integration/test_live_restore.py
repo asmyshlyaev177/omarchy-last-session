@@ -442,10 +442,15 @@ def tabs_by_monitor(session):
 
 def kitty_shape(listing):
     """Every OS window, tab and split of a kitty instance, with each pane named
-    by its working directory so two instances compare."""
+    by its working directory so two instances compare. Of the titles only those
+    the user gave: a shell sets its own some time after it starts."""
     return [
         [
-            (tab["title"], tab["layout"], name_panes((tab.get("layout_state") or {}).get("pairs"), tab))
+            (
+                tab["title_overridden"] and tab["title"],
+                tab["layout"],
+                name_panes((tab.get("layout_state") or {}).get("pairs"), tab),
+            )
             for tab in os_window["tabs"]
         ]
         for os_window in json.loads(listing)
@@ -453,7 +458,7 @@ def kitty_shape(listing):
 
 
 def kitty_directories(listing):
-    """Each pane's, by tab: a title says which program the pane shows, and that one has failed."""
+    """Each pane's, by tab, whatever the layout: only `splits` lists its panes in a shape."""
     return [
         [window["cwd"] for window in tab["windows"]]
         for os_window in json.loads(listing)
@@ -1702,9 +1707,9 @@ class LiveRestore(unittest.TestCase):
         self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
         live = wait_for(lambda: [w for w in c.clients() if w["class"] == "kitty"], "kitty to come back")
         listing = wait_for(lambda: c.kitten(live[0]["pid"], "ls", check=False), "kitty to listen again")
-        with open(starts) as f:
-            self.assertEqual(len(f.readlines()), 2, listing)
         self.assertEqual(kitty_directories(listing), before)
+        wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
+        self.assertEqual(kitty_directories(c.kitten(live[0]["pid"], "ls")), before)
 
     def test_a_session_from_two_monitors_comes_back_on_one(self):
         """Undocked between logins. The second monitor's windows have nowhere
