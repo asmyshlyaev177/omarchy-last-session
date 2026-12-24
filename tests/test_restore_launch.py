@@ -217,6 +217,12 @@ class Launcher(StateDirCase):
         argv = ["/opt/app", "--token=hunter2", "--profile", "private notes", "]]=]"]
         execvp.assert_called_once_with("/opt/app", argv)
 
+    def test_a_directory_that_is_not_utf8_reaches_the_program(self):
+        """It stopped the restore at that window, and every later one was lost."""
+        directory = os.fsdecode(b"/tmp/bad\xff")
+        _, execvp, _ = self.run_launcher(self.write_launch(shlex.join(["foot", "-D", directory])))
+        execvp.assert_called_once_with("foot", ["foot", "-D", directory])
+
     def test_a_file_that_is_not_a_launch_file_is_neither_run_nor_removed(self):
         """Such as the snapshot itself, which the launcher would otherwise delete."""
         elsewhere = tempfile.TemporaryDirectory()

@@ -46,11 +46,35 @@ class PairAcrossAClassShift(unittest.TestCase):
         saved = [saved_window("chromium", cmd=self.CHROMIUM)]
         self.assertIsNone(self.pair(saved, self.client("zen"), ["/opt/zen/zen"]))
 
+    def test_a_web_app_is_not_taken_for_another_one_of_its_browser(self):
+        argv = ["/usr/lib/chromium/chromium"]
+        for cls in ("chrome-mail.example.com__-Default", f"chrome-{'a' * 32}-Default"):
+            with self.subTest(cls):
+                saved = [saved_window("chrome-chat.example.com__-Default", ws=2, cmd=self.CHROMIUM)]
+                self.assertIsNone(self.pair(saved, self.client(cls), argv))
+
     def test_an_exact_class_is_preferred_over_a_shared_program(self):
         shifted = saved_window("chromium", ws=1, cmd=self.CHROMIUM)
         exact = saved_window("chromium-browser", ws=8, cmd=self.CHROMIUM)
         landed = self.client("chromium-browser")
         self.assertIs(self.pair([shifted, exact], landed, ["/usr/lib/chromium/chromium"]), exact)
+
+    def test_a_closed_entry_of_the_exact_class_does_not_hide_a_pending_one(self):
+        pending = saved_window("chromium", ws=2, cmd="chromium '--profile-directory=Profile 1'")
+        closed = saved_window("chromium-browser", ws=4, cmd="chromium --profile-directory=Default")
+        late = {"0xa": self.client("chromium-browser", ws=4)}
+        argv = ["chromium", "--profile-directory=Profile 1"]
+        with mock.patch.object(proc, "read_cmdline", return_value=argv):
+            pairs = pairing.pair_arrivals([pending], late, closed=[closed])
+        self.assertEqual([entry["class"] for entry, _ in pairs], ["chromium"])
+
+    def test_a_closed_entry_keeps_its_window_from_another_app_of_its_program(self):
+        pending = saved_window("chat", ws=2, cmd="electron /opt/chat")
+        closed = saved_window("notes", ws=4, cmd="electron /opt/notes")
+        late = {"0xa": self.client("notes", ws=2)}
+        with mock.patch.object(proc, "read_cmdline", return_value=["/usr/lib/electron", "/opt/notes"]):
+            pairs = pairing.pair_arrivals([pending], late, closed=[closed])
+        self.assertEqual([entry["class"] for entry, _ in pairs], ["notes"])
 
     def test_the_workspace_still_breaks_a_tie_between_programs(self):
         here = saved_window("chromium", ws=2, cmd=self.CHROMIUM)

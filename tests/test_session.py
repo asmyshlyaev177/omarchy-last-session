@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import config, hypr, kitty, proc, sandbox, session
+from omarchy_last_session import chromium, config, hypr, kitty, proc, sandbox, session
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
@@ -37,6 +37,48 @@ class Save(StateDirCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(len([line for line in lines if "no-launcher-anywhere" in line]), 1)
         self.assertEqual(len([line for line in lines if "no-launcher-either" in line]), 1)
+
+    def test_a_window_that_cannot_be_read_does_not_keep_the_others_from_being_saved(self):
+        def build(window, session_file=None):
+            if window["class"] == "odd":
+                raise KeyError("--token=hunter2")
+            return "foot"
+
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=build),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            self.save_with([client("odd"), client("foot")])
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+        self.assertIn("could not save odd", out.getvalue())
+        self.assertNotIn("hunter2", out.getvalue())
+
+    def test_a_compositor_that_goes_during_a_save_keeps_the_last_snapshot(self):
+        """Every window then looks sandboxed. An empty snapshot took its place."""
+        self.write_session([{"class": "code"}])
+        files = {name: os.path.join(self.dir.name, f"kitty-{name}.session") for name in ("7", "8")}
+        for path in files.values():
+            with open(path, "w") as f:
+                f.write("launch nvim\n")
+        with (
+            mock.patch.object(kitty, "build_session_text", return_value="launch\n"),
+            mock.patch.object(proc, "require_compositor", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_with([client("kitty", pid=7)])
+        self.assertEqual(self.read_session(), [{"class": "code"}])
+        for path in files.values():
+            with open(path) as f:
+                self.assertEqual(f.read(), "launch nvim\n")
+
+    def test_an_error_that_is_not_one_windows_keeps_the_last_snapshot(self):
+        self.write_session([{"class": "code"}])
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_with([client("foot")])
+        self.assertEqual(self.read_session(), [{"class": "code"}])
 
     def test_second_window_of_one_process_is_not_respawned(self):
         two = [
@@ -74,14 +116,16 @@ class Save(StateDirCase):
             client("google-chrome", pid=7),
             client("google-chrome", pid=7),
         ]
-        with pretend_runnable():
+        with pretend_runnable(), mock.patch.object(chromium, "find_open_profile", return_value="Profile 1"):
             self.save_with(three, cmdline=(chrome,))
+        browser = f"{chrome} --restore-last-session '--profile-directory=Profile 1'"
+        app = f"{chrome} --app=https://web.whatsapp.com/ --profile-directory=Default"
         self.assertEqual(
             [(w["class"], w["spawn"], w["cmd"]) for w in self.read_session()],
             [
-                ("chrome-web.whatsapp.com__-Default", True, f"{chrome} --app=https://web.whatsapp.com/"),
-                ("google-chrome", True, f"{chrome} --restore-last-session"),
-                ("google-chrome", False, f"{chrome} --restore-last-session"),
+                ("chrome-web.whatsapp.com__-Default", True, app),
+                ("google-chrome", True, browser),
+                ("google-chrome", False, browser),
             ],
         )
 
@@ -375,6 +419,24 @@ class KittySessions(StateDirCase):
         self.save_kitty([client("kitty", pid=7)])
         self.assertEqual(mode_of(self.path_for(7)), 0o600)
 
+    def test_a_window_of_another_class_comes_back_with_its_kitty(self):
+        saved = self.save_kitty([client("notes", pid=7), client("kitty", pid=7)])
+        self.assertEqual(
+            [(w["cmd"], w["spawn"]) for w in saved],
+            [(f"kitty --session {self.path_for(7)}", True), (f"kitty --session {self.path_for(7)}", False)],
+        )
+
+    def test_a_kitty_whose_tabs_cannot_be_read_is_saved_without_them(self):
+        with (
+            mock.patch.object(kitty, "build_session_text", side_effect=KeyError(2)),
+            mock.patch.object(proc, "find_descendant", return_value=None),
+            mock.patch.object(proc, "read_cwd", return_value="/srv"),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            self.save_with([client("kitty", pid=7)])
+        self.assertEqual([w["cmd"] for w in self.read_session()], ["kitty -d /srv"])
+        self.assertIn("could not read the tabs of kitty 7", err.getvalue())
+
     def test_a_second_window_of_one_kitty_is_not_launched_again(self):
         two = [client("kitty", pid=7), client("kitty", pid=7)]
         self.assertEqual([w["spawn"] for w in self.save_kitty(two)], [True, False])
@@ -408,6 +470,17 @@ class KittySessions(StateDirCase):
             f.write("old\n")
         self.save_kitty([client("kitty", pid=7)])
         self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.exists(self.path_for(7)))
+
+    def test_a_snapshot_that_cannot_be_written_leaves_the_last_ones_kitty_files(self):
+        """It still names the file of a kitty closed since, which would reopen without its tabs."""
+        before = self.save_kitty([client("kitty", pid=7), client("kitty", pid=8)])
+        with (
+            mock.patch.object(session, "write_session", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_kitty([client("kitty", pid=8)])
+        self.assertEqual(self.read_session(), before)
         self.assertTrue(os.path.exists(self.path_for(7)))
 
     def test_a_kitty_taken_out_of_the_terminals_table_gets_no_session_file(self):

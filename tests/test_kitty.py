@@ -9,12 +9,13 @@ are what kitty actually does, not what its documentation suggests.
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
 from unittest import mock
 
-from omarchy_last_session import kitty, proc
+from omarchy_last_session import kitty, proc, relaunch
 from tests.helpers import pretend_host_process
 
 
@@ -121,6 +122,19 @@ class SplitTree(unittest.TestCase):
     def test_a_pair_holding_only_its_two_side_is_one_launch(self):
         self.assertEqual(self.render_panes({"two": 1}, 1), ["launch --var ols_pane=1 --cwd=/pane1"])
 
+    def test_panes_are_found_by_their_group_which_an_overlay_leaves_behind(self):
+        """Pane 2 was an overlay on pane 1, so the next pane is 3 in group 2. It stopped every save."""
+        listed = tab([pane(1), pane(3)], {"one": 1, "two": 2})
+        listed["groups"] = [{"id": 1, "windows": [1]}, {"id": 2, "windows": [3]}]
+        self.assertEqual(
+            [line for line in render([listed]) if "ols_pane" in line],
+            [
+                "launch --var ols_pane=1 --cwd=/home/alex",
+                "focus_matching_window var:ols_pane=1",
+                "launch --location=vsplit --var ols_pane=3 --cwd=/home/alex",
+            ],
+        )
+
     def test_a_pair_holding_no_pane_is_an_error(self):
         with self.assertRaises(ValueError):
             self.render_panes({"horizontal": False}, 1)
@@ -197,6 +211,43 @@ class PaneContents(unittest.TestCase):
         self.assertIn("--title=server", line)
 
 
+class AgentInAPane(unittest.TestCase):
+    def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True):
+        reported = {**pane(1, "/repo"), "pid": pid}
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=is_host),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=comms.get),
+            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
+        ):
+            return shlex.split(render([tab([reported])], cmdlines=argvs)[-1])
+
+    def test_one_typed_at_a_prompt_comes_back_and_leaves_the_prompt(self):
+        argv = self.render(50, {50: [51]}, {50: "bash", 51: "opencode"}, {50: ["bash"], 51: ["opencode"]})
+        self.assertEqual(argv[-6:], ["--cwd=/repo", "sh", "-c", relaunch.THEN_PROMPT, "bash", "opencode"])
+
+    def test_one_typed_at_a_prompt_a_launcher_opened_leaves_that_prompt(self):
+        argv = self.render(
+            50,
+            {50: [51], 51: [52]},
+            {50: "sh", 51: "fish", 52: "opencode"},
+            {50: ["sh", "-c", "cd /repo; fish"], 51: ["fish"], 52: ["opencode"]},
+        )
+        self.assertEqual(argv[-5:], ["sh", "-c", relaunch.THEN_PROMPT, "fish", "opencode"])
+
+    def test_one_the_pane_was_opened_with_is_started_directly(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
+        self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
+
+    def test_one_that_is_not_on_path_leaves_the_prompt(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_installed=False)
+        self.assertEqual(argv[-1], "--cwd=/repo")
+
+    def test_a_sandboxed_one_is_not_started_on_the_host(self):
+        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_host=False)
+        self.assertEqual(argv[-1], "--cwd=/repo")
+
+
 class UntrustedText(unittest.TestCase):
     """A session file is a list of directives, one per line, and a title is
     whatever ran in the pane printed. A title carrying a newline would be read
@@ -215,6 +266,10 @@ class UntrustedText(unittest.TestCase):
 
     def test_a_directory_holding_a_newline_is_dropped(self):
         line = render([tab([pane(1, "/tmp/ok\nlaunch rm -rf /")])])[-1]
+        self.assertEqual(line, "launch --var ols_pane=1")
+
+    def test_a_directory_that_is_not_utf8_is_dropped(self):
+        line = render([tab([pane(1, "/tmp/bad\udcff")])])[-1]
         self.assertEqual(line, "launch --var ols_pane=1")
 
     def test_text_holding_any_line_break_kitty_splits_on_is_dropped(self):

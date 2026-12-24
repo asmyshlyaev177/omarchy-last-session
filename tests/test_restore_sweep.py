@@ -4,7 +4,8 @@ import re
 import sys
 from unittest import mock
 
-from omarchy_last_session import config
+from omarchy_last_session import config, proc
+from omarchy_last_session.restore import sweep
 from tests.helpers import RestoreHarness, saved_window
 
 
@@ -25,6 +26,55 @@ class RestoreSweep(RestoreHarness):
         landed = {"0xaa": {"class": "brave-browser", "workspace": {"id": 4}, "at": [0, 0], "floating": False}}
         emitted = self.run_restore([{}, landed], sweep_timeout=5)
         self.assertEqual([e for e in emitted if "address:0xaa" in e], [])
+
+    def test_an_apps_real_window_takes_the_place_of_the_splash_it_replaced(self):
+        self.write_session([saved_window("gimp", ws=4), saved_window("slow", ws=4)])
+        splash = {"0xa": {"class": "gimp", "workspace": {"id": 4}, "at": [0, 0], "floating": False}}
+        real = {"0xb": {"class": "gimp", "workspace": {"id": 1}, "at": [0, 0], "floating": False}}
+        slow = {"0xc": {"class": "slow", "workspace": {"id": 4}, "at": [0, 0], "floating": False}}
+        emitted = self.run_restore([{}, splash, {**real, **slow}], sweep_timeout=5)
+        self.assertTrue(
+            any("window.move" in e and "'4'" in e and "address:0xb" in e for e in emitted), emitted
+        )
+
+    def place_late(self, placed, pending, late, argv=()):
+        with (
+            mock.patch.object(sweep.hypr, "get_managed_clients", return_value=late),
+            mock.patch.object(proc, "read_cmdline", return_value=list(argv)),
+            mock.patch.object(sweep, "place_arrival"),
+        ):
+            return sweep.place_late_windows(placed, pending, {"0xa"}, {})
+
+    def late_window(self, cls, title=""):
+        return {"0xb": {"class": cls, "title": title, "workspace": {"id": 1}, "at": [0, 0], "pid": 77}}
+
+    def test_a_late_window_goes_to_the_entry_still_waiting_for_it(self):
+        """Not to the one whose window came and was closed."""
+        closed = {**saved_window("foot", ws=4), "title": "logs"}
+        waiting = {**saved_window("foot", ws=7), "title": "mail"}
+        pending = [waiting]
+        placed = self.place_late([(closed, "0xa")], pending, self.late_window("foot", "mail"))
+        self.assertEqual((placed, pending), ([(waiting, "0xb")], []))
+
+    def test_a_closed_window_of_another_app_does_not_keep_one_from_its_entry(self):
+        """Both ran the browser's program, and the closed web app had the likelier title."""
+        chat = saved_window("chrome-chat.example.com__-Default", ws=4, cmd="chromium --app=x")
+        news = saved_window("chromium", ws=2, cmd="chromium --profile-directory=Default")
+        pending = [{**news, "title": "News"}]
+        late = self.late_window("chromium-browser", "Chat")
+        placed = self.place_late([({**chat, "title": "Chat"}, "0xa")], pending, late, ["chromium"])
+        self.assertEqual(([entry["class"] for entry, _ in placed], pending), (["chromium"], []))
+
+    def test_a_closed_window_is_replaced_only_by_one_of_its_own_app(self):
+        for closed, late, program, is_replaced in (
+            ("chromium", "chromium-browser", "/usr/lib/chromium/chromium", True),
+            ("chrome-chat.example.com__-Default", "chromium", "/usr/lib/chromium/chromium", False),
+            ("notes", "chat", "/usr/lib/electron43/electron", False),
+        ):
+            with self.subTest(closed=closed, late=late):
+                entry = saved_window(closed, ws=4, cmd=program)
+                placed = self.place_late([(entry, "0xa")], [], self.late_window(late), [program])
+                self.assertEqual(placed, [(entry, "0xb")] if is_replaced else [])
 
     def test_window_present_before_restore_is_not_touched(self):
         self.write_session([saved_window("brave-browser", ws=4)])

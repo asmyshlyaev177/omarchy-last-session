@@ -84,8 +84,9 @@ The plugin reopens windows. What is inside them comes from each app's own persis
 | Obsidian | the last open vaults |
 | VS Code | its own windows and the folders open in them |
 | Dolphin | open tabs, with *Settings → Startup → "same locations as when closed"* |
-| kitty | its OS windows, tabs, splits and directories, with remote control on |
+| kitty | its OS windows, tabs, splits, directories, and the TUI or agent in each pane, with remote control on |
 | a terminal | the shell's last directory, or a TUI (`yazi`, `nvim`, `vim`, `btop`, `htop`, `ranger`, `lf`) in its own |
+| Claude Code, Codex, Antigravity, Grok, GitHub Copilot, pi | the conversation, on a local model too, whether opened from Omarchy's menu or typed in a terminal |
 
 Terminals supported out of the box: ghostty, kitty, foot, alacritty. Another is one line under `[terminals]` in the config file.
 
@@ -98,12 +99,24 @@ listen_on unix:${XDG_RUNTIME_DIR}/kitty-{kitty_pid}
 
 Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` socket but not this file.
 
+Two pi windows opened in one directory are told apart by an extension that notes each window's session ID in `$XDG_RUNTIME_DIR`. Add it with:
+
+```sh
+mkdir -p ~/.pi/agent/extensions
+ln -s ~/.config/omarchy/plugins/io.github.asmyshlyaev177.last-session/extensions/pi-session.ts ~/.pi/agent/extensions/omarchy-last-session.ts
+```
+
+Delete that link when you remove the plugin.
+
 ## Limits
 
-- Dwindle restores tile order on ordinary workspaces with two or more tiles when the saved and live split arrangements match. Grouped or fullscreen windows and missing or extra tiles trigger normal placement. Hyprland determines split sizes.
+- Dwindle tiles return to their places and sizes. A window that does not come back leaves its room to its neighbour, and one that was not saved is tiled last. A fullscreen window is tiled last too, then made fullscreen again.
 - Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
-- Omarchy agent terminals use an exact session ID when available. For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`). While saving, the plugin captures the ID from the live window title and records it in that window’s launch command. On the next login, restore uses the saved ID or opens the Codex session picker if the command has no ID. Other harnesses reopen normally if an exact ID is unavailable.
+- An agent reopens its conversation once it has one, which for most is after the first message; before that it opens a new session, or Codex its session picker when opened from Omarchy's menu. OpenCode and Kilo reopen a conversation only when they were started with its ID. The prompt an agent was started with is not given to it again. One started by typing its name in a terminal reopens without the options it was given, including any that limited what it may do, and leaves you at the prompt when it exits.
+- For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
+- An Electron app that restarted itself, after an update or a changed setting, reopens through its app menu entry, without the arguments it was started with or a Landlock policy that entry does not apply. It is saved only when that entry plainly starts the same program: not from an AppImage, on the system's shared `electron`, or through another command such as `env`.
+- A Chromium-based browser reopens the profile that was open. With several open, only the one used last comes back.
 - Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.
 - Titles and floating geometry changed in the last minute before a crash. A clean shutdown loses neither.

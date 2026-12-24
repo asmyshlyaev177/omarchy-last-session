@@ -68,6 +68,9 @@ class Shim(unittest.TestCase):
         self.done = subprocess.run(
             ["bash", "-c", 'omarchy-system "$@"', "bash", *arguments],
             env=env,
+            # With a socket there, bash takes itself for a remote login and reads ~/.bashrc, where Omarchy
+            # sets OMARCHY_PATH: the copy under test then ran Omarchy's real script, logging out for real.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,
@@ -105,7 +108,9 @@ class Shim(unittest.TestCase):
                 self.assertEqual(self.units, [])
 
     def test_the_power_action_goes_on_whatever_goes_wrong(self):
-        for ending in ("exit 1", "exit 127", "kill -SEGV $$", "sleep 20", "trap '' TERM; sleep 20"):
+        # A core limit of 1 keeps the host's crash handler, and its notifications, out of it.
+        crash = "prlimit --core=1 --pid $$; kill -SEGV $$"
+        for ending in ("exit 1", "exit 127", crash, "sleep 20", "trap '' TERM; sleep 20"):
             with self.subTest(ending):
                 self.write_launcher(ending)
                 self.assertEqual(self.run_shim("reboot")[-1], "omarchy <reboot>")

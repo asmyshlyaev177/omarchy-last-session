@@ -47,6 +47,96 @@ class ProfileCase(unittest.TestCase):
             return chromium.mark_clean_exit("brave-browser", "brave"), err.getvalue()
 
 
+class NameProfile(ProfileCase):
+    """With two profiles, Chrome opened its profile picker in place of the session (2026-12-22)."""
+
+    def write_state(self, **profile):
+        for name in ("Default", "Profile 2"):
+            os.makedirs(os.path.join(self.user_data, name), exist_ok=True)
+        with open(os.path.join(self.user_data, "Local State"), "w") as f:
+            json.dump({"profile": profile}, f)
+
+    def name(self, cls="brave-browser", cmd="brave --restore-last-session"):
+        return chromium.name_profile(cls, cmd, os.getpid())
+
+    def test_a_browser_reopens_the_profile_it_had_open(self):
+        self.write_state(last_active_profiles=["Profile 2"], last_used="Default")
+        self.assertEqual(self.name(), "brave --restore-last-session '--profile-directory=Profile 2'")
+
+    def test_of_several_open_profiles_the_one_used_last_reopens(self):
+        self.write_state(last_active_profiles=["Default", "Profile 2"], last_used="Profile 2")
+        self.assertIn("Profile 2", self.name())
+
+    def test_a_profile_named_by_an_earlier_launch_is_replaced(self):
+        self.write_state(last_active_profiles=["Default"], last_used="Default")
+        self.assertEqual(
+            self.name(cmd="brave '--profile-directory=Profile 2'"), "brave --profile-directory=Default"
+        )
+
+    def test_a_web_app_reopens_in_the_profile_its_class_names(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        self.assertEqual(
+            self.name("chrome-app.hey.com__-Profile_2", cmd), f"{cmd} '--profile-directory=Profile 2'"
+        )
+
+    def test_a_web_app_profile_with_a_name_of_its_own_is_the_one_directory_that_fits(self):
+        """Its class has "_" for a space and for itself. A wrong guess made Chrome create a profile."""
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Work_Profile"
+        self.assertEqual(self.name(cls, cmd), cmd)
+        os.makedirs(os.path.join(self.user_data, "Work_Profile"))
+        self.assertEqual(self.name(cls, cmd), f"{cmd} --profile-directory=Work_Profile")
+        os.makedirs(os.path.join(self.user_data, "Work Profile"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+
+    def test_a_web_app_profile_named_like_a_numbered_one_is_looked_up_too(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Profile_2"
+        os.makedirs(os.path.join(self.user_data, "Profile_2"))
+        self.assertEqual(self.name(cls, cmd), f"{cmd} --profile-directory=Profile_2")
+        os.makedirs(os.path.join(self.user_data, "Profile 2"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+
+    def test_a_web_app_profile_is_looked_for_in_the_browser_that_has_its_window(self):
+        cmd = "chrome --app=https://app.hey.com/"
+        cls = "chrome-app.hey.com__-Profile_2"
+        os.makedirs(os.path.join(self.user_data, "Profile 2"))
+        other = os.path.join(self.dir.name, "google-chrome")
+        os.makedirs(os.path.join(other, "Profile_2"))
+        self.assertEqual(self.name(cls, cmd), cmd)
+        lock = os.path.join(self.user_data, chromium.SINGLETON_LOCK)
+        os.symlink(f"{socket.gethostname()}-{os.getpid()}", lock)
+        self.assertEqual(self.name(cls, cmd), f"{cmd} '--profile-directory=Profile 2'")
+
+    def test_a_web_app_profile_is_looked_for_in_the_directory_of_its_launch(self):
+        os.makedirs(os.path.join(self.user_data, "Work_Profile"))
+        other = os.path.join(self.dir.name, "other")
+        os.makedirs(os.path.join(other, "Work Profile"))
+        cmd = f"chrome --user-data-dir={other}"
+        self.assertEqual(
+            self.name("chrome-app.hey.com__-Work_Profile", cmd), f"{cmd} '--profile-directory=Work Profile'"
+        )
+
+    def test_a_state_nested_too_deep_leaves_the_command(self):
+        self.write_state()
+        with open(os.path.join(self.user_data, "Local State"), "w") as f:
+            f.write("[" * 200_000)
+        self.assertEqual(self.name(), "brave --restore-last-session")
+
+    def test_a_state_that_names_no_profile_leaves_the_command(self):
+        cmd = "brave --restore-last-session"
+        self.assertEqual(self.name(), cmd)
+        states = [{"last_used": name} for name in ("Gone", "../Default", "..", ".", "")]
+        for state in ({}, {"last_active_profiles": 3}, *states):
+            with self.subTest(state):
+                self.write_state(**state)
+                self.assertEqual(self.name(), cmd)
+
+    def test_another_app_keeps_its_command(self):
+        self.write_state(last_used="Default")
+        self.assertEqual(self.name("com.t3tools.T3Code", "t3code"), "t3code")
+
+
 class MarkCleanExit(ProfileCase):
     def test_a_crashed_profile_is_marked_normal_and_nothing_else_changes(self):
         prefs = {"profile": {"exit_type": "Crashed", "name": "Me"}, "other": [1, "é"]}
@@ -76,6 +166,23 @@ class MarkCleanExit(ProfileCase):
 
     def test_a_browser_never_run_is_a_no_op(self):
         self.assertEqual(chromium.mark_clean_exit("chromium", "chromium"), 0)
+
+    def test_preferences_nested_too_deep_are_left_and_reported(self):
+        path = self.write_prefs("Default", {})
+        with open(path, "w") as f:
+            f.write("[" * 200_000)
+        marked, warned = self.mark_quietly()
+        self.assertFalse(marked)
+        self.assertIn("nested too deep", warned)
+
+    def test_preferences_too_deep_to_write_are_left_and_reported(self):
+        """Python 3.14 reads some that it cannot write."""
+        path = self.write_prefs("Default", {"profile": {"exit_type": "Crashed"}})
+        with mock.patch.object(chromium.json, "dumps", side_effect=RecursionError("too deep")):
+            marked, warned = self.mark_quietly()
+        self.assertFalse(marked)
+        self.assertIn("too deep", warned)
+        self.assertEqual(self.read_prefs(path)["profile"]["exit_type"], "Crashed")
 
     def test_a_missing_profile_section_is_created(self):
         path = self.write_prefs("Default", {"other": 1})

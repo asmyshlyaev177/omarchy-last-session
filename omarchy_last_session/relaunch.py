@@ -26,7 +26,15 @@ HIDDEN_START_FLAGS = ("--no-startup-window", "--keep-alive-for-test")
 WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__.*)-(?P<profile>[^-]+)$")
 # The one it gives a window of an app installed with the Install button, opened
 # with --app-id=<id>: the app's 32-letter id, then the profile directory.
-INSTALLED_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-[^-]+$")
+INSTALLED_APP_CLASS = re.compile(
+    r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-(?P<profile>[^-]+)$"
+)
+
+# Runs a program, then the shell named first. Both are arguments and never part of the script, so
+# no shell reads a file name as code: fish and sh disagree on a backslash in quotes.
+THEN_PROMPT = '"$@"; exec "$0"'
+# A package's launch script is far shorter; a program is not read to its end.
+MAX_SCRIPT_SIZE = 65536
 
 
 def find_launcher(cls: str) -> str | None:
@@ -41,12 +49,15 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     # A sandboxed process writes its own command line and picks its own class:
     # replayed on the host, either would run code outside the sandbox.
     if not proc.is_host_process(pid):
-        return sandbox.build_sandbox_command(pid)
+        cmd = sandbox.build_sandbox_command(pid)
+        if cmd is None and proc.is_restarted_electron(pid):
+            cmd = find_own_desktop_command(pid, cls)
+        return cmd
     launcher = find_launcher(cls)
     if launcher:
         return shlex.quote(launcher)
     if session_file:
-        return shlex.join([config.TERMINALS[cls][0], config.KITTY_SESSION_FLAG, session_file])
+        return shlex.join([config.TERMINALS[config.KITTY_CLASS][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
         return build_terminal_command(pid, cls)
     argv = fit_launch_flags(drop_per_run_args(unflatten_argv(read_relaunch_argv(pid))), cls)
@@ -54,6 +65,8 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
     if cls.startswith("org.omarchy.") and cmd:
+        if agents.is_installer(shlex.split(cmd)):
+            return None
         cmd = agents.resume_command(cmd, pid, client.get("title", ""))
     return add_restore_flag(cmd, cls) if cmd else None
 
@@ -113,23 +126,56 @@ def find_web_app_url(cls: str, argv: list[str]) -> str | None:
     return f"https://{host}/{path.replace('_', '/')}"
 
 
+def match_web_app(cls: str) -> re.Match[str] | None:
+    return WEB_APP_CLASS.match(cls) or INSTALLED_APP_CLASS.match(cls)
+
+
 def get_web_app_name(url: str) -> str:
-    parts = urllib.parse.urlsplit(url)
-    return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
+    except ValueError:
+        return ""
 
 
 def build_terminal_command(pid: int, cls: str) -> str:
-    """A terminal's command line says nothing about its contents: relaunch the
-    TUI it was running in that TUI's directory, else reopen in the shell's."""
-    binary, cwd_flag, exec_flag = config.TERMINALS[cls]
+    """A terminal's command line says nothing about its contents: relaunch the TUI or agent it
+    was running in that one's directory, else reopen in the shell's."""
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
     if tui is not None and tui_argv:
-        argv = build_terminal_argv(binary, cwd_flag, proc.read_cwd(tui) or HOME)
-        return shlex.join(argv + ([exec_flag] if exec_flag else []) + tui_argv)
+        return build_program_command(pid, cls, tui, tui_argv)
+    agent = agents.find_in_terminal(pid)
+    if agent is not None and is_runnable(agent[1][0]):
+        return build_program_command(pid, cls, *agent)
     shell = proc.find_descendant(pid, config.SHELLS)
     cwd = (proc.read_cwd(shell) if shell else None) or proc.read_cwd(pid) or HOME
+    binary, cwd_flag, _ = config.TERMINALS[cls]
     return shlex.join(build_terminal_argv(binary, cwd_flag, cwd))
+
+
+def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
+    binary, cwd_flag, exec_flag = config.TERMINALS[cls]
+    program = add_prompt(terminal_pid, program_pid, program)
+    terminal = build_terminal_argv(binary, cwd_flag, proc.read_cwd(program_pid) or HOME)
+    return shlex.join(terminal + ([exec_flag] if exec_flag else []) + program)
+
+
+def add_prompt(top_pid: int, program_pid: int, program: list[str]) -> list[str]:
+    """The program, and then the shell at or under top_pid whose prompt it was started at, so one
+    that fails at restore leaves its window or pane, and the layout, in place."""
+    for pid in [top_pid, *proc.iter_descendants(top_pid)]:
+        shell = proc.read_comm(pid)
+        if shell not in config.SHELLS or program_pid not in proc.iter_descendants(pid):
+            continue
+        argv = proc.read_cmdline(pid) or []
+        if argv[1:3] == ["-c", THEN_PROMPT] and any(name in config.SHELLS for name in argv[3:4]):
+            shell = argv[3]
+        elif "-c" in argv:
+            # A launcher's own `sh -c` closes with its program.
+            continue
+        return ["sh", "-c", THEN_PROMPT, shell, *program]
+    return program
 
 
 def read_tui_argv(pid: int) -> list[str]:
@@ -197,23 +243,60 @@ def normalize_class(cls: str) -> str:
 def find_desktop_command(cls: str) -> str | None:
     """Exec line of the .desktop entry for a window class, or None. An entry
     named after the class beats one that merely runs a program of that name:
-    every game shortcut Steam writes runs steam, with the game's URL."""
+    every game shortcut Steam writes runs steam, with the game's URL. One the menu
+    hides comes after one it shows: an app may register a hidden entry of its own
+    for its links, which skips the flags its package starts it with."""
     wanted = normalize_class(cls)
-    by_program = None
+    hidden = by_program = None
     for path, entry in iter_desktop_entries():
         if wanted in get_desktop_entry_names(path, entry):
-            return entry["exec"]
-        if by_program is None and wanted == get_desktop_entry_program(entry):
+            if entry.get("nodisplay", "").lower() != "true":
+                return entry["exec"]
+            hidden = hidden or entry["exec"]
+        elif by_program is None and wanted == get_desktop_entry_program(entry):
             by_program = entry["exec"]
-    return by_program
+    return hidden or by_program
+
+
+def find_own_desktop_command(pid: int, cls: str) -> str | None:
+    """What the app menu starts for this class, when that is the program pid runs. The class is the
+    app's to choose, and so is a launcher's, so neither may name another program."""
+    program = proc.read_program(pid)
+    command = find_desktop_command(cls)
+    if program is None or command is None or cls in config.LAUNCHERS:
+        return None
+    return command if does_start(command, program) else None
+
+
+def does_start(command: str, program: str) -> bool:
+    """Whether command runs program, itself or as a script that names its full path."""
+    try:
+        started = shutil.which(shlex.split(command)[0])
+    except (ValueError, IndexError):
+        return False
+    if started is None:
+        return False
+    if os.path.realpath(started) == program:
+        return True
+    try:
+        with open(started, "rb") as f:
+            script = f.read(MAX_SCRIPT_SIZE)
+    except OSError:
+        return False
+    names_it = rb"(?<![\w./-])" + re.escape(os.fsencode(program)) + rb"(?![\w./-])"
+    return script.startswith(b"#!") and re.search(names_it, script) is not None
 
 
 def iter_desktop_entries() -> Iterator[tuple[str, dict[str, str]]]:
-    """(path, entry) for every launchable .desktop file, user directories first."""
+    """(path, entry) for every launchable .desktop file, user directories first. One there replaces
+    a later one of its name, as in the menu."""
+    seen: set[str] = set()
     for directory in config.DESKTOP_DIRS:
         for path in sorted(glob.glob(os.path.join(os.path.expanduser(directory), "*.desktop"))):
+            name = os.path.basename(path)
             entry = read_desktop_entry(path)
-            if entry.get("exec"):
+            if entry.get("exec") and name not in seen:
+                seen.add(name)
                 yield path, entry
 
 

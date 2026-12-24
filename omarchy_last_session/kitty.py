@@ -3,7 +3,6 @@ instance's remote control on; without it there is nothing to read."""
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -11,7 +10,7 @@ import subprocess
 from collections.abc import Iterator
 from typing import TypedDict, Union
 
-from omarchy_last_session import config, proc, relaunch
+from omarchy_last_session import agents, config, files, proc, relaunch
 
 LISTEN_ENV = "KITTY_LISTEN_ON"
 REMOTE_CONTROL = ["kitten", "@"]
@@ -39,6 +38,8 @@ class _PaneKeys(TypedDict):
 
 
 class Pane(_PaneKeys, total=False):
+    # What the pane was opened with: its shell, or a program.
+    pid: int
     # Listed since kitty 0.47, so an older one reports none.
     title_overridden: bool
 
@@ -50,8 +51,14 @@ class Pair(TypedDict, total=False):
     horizontal: bool
 
 
-# A pane id, or a pair of subtrees.
+# A pane's group id, or a pair of subtrees.
 SplitNode = Union[int, Pair]
+
+
+# A pane and the overlays on it, which take one place in the layout.
+class Group(TypedDict):
+    id: int
+    windows: list[int]
 
 
 class LayoutState(TypedDict, total=False):
@@ -69,6 +76,7 @@ class _TabKeys(TypedDict):
 
 
 class Tab(_TabKeys, total=False):
+    groups: list[Group]
     # Listed since kitty 0.47, so an older one reports none.
     title_overridden: bool
 
@@ -105,7 +113,7 @@ def read_layout(address: str) -> list[OSWindow] | None:
         )
         if done.returncode != 0:
             return None
-        layout: list[OSWindow] = json.loads(done.stdout)
+        layout: list[OSWindow] = files.parse_json(done.stdout)
         return layout
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -144,14 +152,17 @@ def render_tab(tab: Tab) -> list[str]:
 def render_panes(tab: Tab) -> list[str]:
     """Panes in an order that rebuilds the tab. The splits layout has a tree
     saying which pane to split; every other layout arranges its own."""
-    by_id = {window["id"]: window for window in tab.get("windows") or []}
+    panes = {window["id"]: window for window in tab.get("windows") or []}
+    # An overlay takes a pane id and no group id, so after one the two no longer agree.
+    groups = tab.get("groups") or [{"id": pane_id, "windows": [pane_id]} for pane_id in panes]
+    by_group = {group["id"]: panes[group["windows"][0]] for group in groups if group["windows"]}
     pairs = (tab.get("layout_state") or {}).get("pairs")
     if not pairs:
         return [render_launch(window, None) for window in tab.get("windows") or []]
-    lines = [render_launch(by_id[find_head(pairs)], None)]
+    lines = [render_launch(by_group[find_head(pairs)], None)]
     for anchor, horizontal, new in iter_splits(pairs):
-        lines.append(f"focus_matching_window var:{PANE_VAR}={anchor}")
-        lines.append(render_launch(by_id[new], "vsplit" if horizontal else "hsplit"))
+        lines.append(f"focus_matching_window var:{PANE_VAR}={by_group[anchor]['id']}")
+        lines.append(render_launch(by_group[new], "vsplit" if horizontal else "hsplit"))
     return lines
 
 
@@ -208,13 +219,22 @@ def render_active_tab(tabs: list[Tab]) -> list[str]:
 
 
 def build_program_argv(window: Pane) -> list[str]:
-    """The TUI a pane is running. A pane at a prompt is left to kitty, which
+    """The TUI or agent a pane is running. A pane at a prompt is left to kitty, which
     opens the user's shell in its directory."""
     for process in window.get("foreground_processes") or []:
         argv = read_host_program(process.get("pid"))
         if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS:
             return argv if all(is_one_line(arg) for arg in argv) else []
-    return []
+    return build_agent_argv(window.get("pid"))
+
+
+def build_agent_argv(pid: int | None) -> list[str]:
+    if pid is None or not proc.is_host_process(pid):
+        return []
+    agent = agents.find_in_terminal(pid)
+    if agent is None or not relaunch.is_runnable(agent[1][0]):
+        return []
+    return relaunch.add_prompt(pid, *agent)
 
 
 def read_host_program(pid: int | None) -> list[str]:
@@ -232,6 +252,6 @@ def is_named(item: Tab | Pane) -> bool:
 
 def is_one_line(text: str) -> bool:
     """Kitty reads a session file one directive per line, and a pane's title is
-    whatever ran in it printed, so text spanning lines is dropped."""
+    whatever ran in it printed, so text spanning lines is dropped. So is a path that is not UTF-8."""
     # Kitty splits with str.splitlines(), which also breaks at \v, \f, \x1c-\x1e, \x85 and \u2028.
-    return text.splitlines() == [text]
+    return text.splitlines() == [text] and not any("\ud800" <= char <= "\udfff" for char in text)

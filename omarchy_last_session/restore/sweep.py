@@ -26,7 +26,26 @@ def sweep(
         if now >= deadline:
             break
         placed += place_new_arrivals(pending, seen, origins, watched, now, deadline)
-    return placed, pending
+    return place_late_windows(placed, pending, seen, origins), pending
+
+
+def place_late_windows(
+    placed: list[pairing.Pairing], pending: list[SavedWindow], seen: set[str], origins: hypr.Origins
+) -> list[pairing.Pairing]:
+    """A splash screen, a sign-in or an updater can turn up first and close for the app's real
+    window. That one takes the entry over, so it gets the saved place, unless it fits an entry
+    still pending better. Updates pending and seen in place."""
+    clients = hypr.get_managed_clients()
+    gone = [entry for entry, address in placed if address not in clients]
+    kept = [(entry, address) for entry, address in placed if address in clients]
+    late = {address: client for address, client in clients.items() if address not in seen}
+    for entry, address in pairing.pair_arrivals(pending, late, closed=gone):
+        if entry in pending:
+            pending.remove(entry)
+        seen.add(address)
+        place_arrival(entry, address, late[address], origins)
+        kept.append((entry, address))
+    return kept
 
 
 @dataclasses.dataclass

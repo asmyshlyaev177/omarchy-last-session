@@ -2,8 +2,11 @@
 real machine."""
 
 import os
+import shlex
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from omarchy_last_session import config, proc, relaunch
@@ -138,6 +141,29 @@ class DesktopLookup(DesktopDirCase):
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertEqual(relaunch.find_desktop_command("steam"), "/usr/bin/steam")
 
+    def test_an_entry_replaces_a_later_one_of_its_name(self):
+        """As in the menu: the user's may confine the app, and the app must not reach the package's."""
+        packaged = tempfile.TemporaryDirectory()
+        self.addCleanup(packaged.cleanup)
+        self.write_desktop("notes.desktop", "[Desktop Entry]\nExec=confined-notes\n")
+        Path(packaged.name, "notes.desktop").write_text(
+            "[Desktop Entry]\nExec=/opt/notes/notes\nStartupWMClass=other-notes\n"
+        )
+        with mock.patch.object(config, "DESKTOP_DIRS", (self.dir.name, packaged.name)):
+            self.assertEqual(relaunch.find_desktop_command("notes"), "confined-notes")
+            self.assertIsNone(relaunch.find_desktop_command("other-notes"))
+
+    def test_an_entry_the_menu_shows_beats_a_hidden_one(self):
+        """T3 Code writes a hidden entry for its links, without the Wayland flag its package adds."""
+        self.write_desktop(
+            "com.t3tools.T3Code.desktop", "[Desktop Entry]\nExec=/usr/lib/t3code/t3code %U\nNoDisplay=true\n"
+        )
+        self.assertEqual(relaunch.find_desktop_command("com.t3tools.T3Code"), "/usr/lib/t3code/t3code")
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        self.assertEqual(relaunch.find_desktop_command("com.t3tools.T3Code"), "t3code")
+
 
 class RelaunchCommand(DesktopDirCase):
     """The end-to-end save path, with /proc and the desktop dirs faked."""
@@ -146,6 +172,41 @@ class RelaunchCommand(DesktopDirCase):
         cls = "chrome-127.0.0.1__game-vibes-Default"
         with mock.patch.object(relaunch.shutil, "which", return_value="/bin/omarchy-games-vibes-launch"):
             self.assertEqual(relaunch.build_relaunch_command(client(cls)), "/bin/omarchy-games-vibes-launch")
+
+    def test_a_web_app_of_a_browser_started_with_a_malformed_url_is_saved(self):
+        argv = ["/opt/chrome", "--app=http://[bad/"]
+        with pretend_runnable(), mock.patch.object(proc, "read_cmdline", return_value=argv):
+            cmd = relaunch.build_relaunch_command(client("chrome-example.com__-Default"))
+        self.assertIn("--app=https://example.com/", cmd)
+
+    def test_the_window_that_installs_a_missing_agent_is_not_saved(self):
+        """It would install the agent and give it its prompt at every login."""
+        script = "omarchy-show-logo; omarchy-install-ai-cli crush && omarchy-agent --prompt "
+        # The second prompt is quoted the way bash's printf %q does it, which shlex cannot read.
+        for shells, prompt in ((config.SHELLS, "job"), (frozenset({"fish"}), r"$'it\'s\na job'")):
+            argv = ["/usr/bin/foot", "--app-id=org.omarchy.terminal", "-e", "bash", "-c", script + prompt]
+            with (
+                self.subTest(shells),
+                pretend_runnable(),
+                mock.patch.object(config, "SHELLS", shells),
+                mock.patch.object(proc, "read_cmdline", return_value=argv),
+            ):
+                self.assertIsNone(relaunch.build_relaunch_command(client("org.omarchy.terminal")))
+
+    def test_an_agent_asked_about_the_installer_is_saved(self):
+        for program in (
+            ["codex", "Explain omarchy-install-ai-cli"],
+            ["bash", "-c", "codex 'Explain omarchy-install-ai-cli'"],
+            ["bash", "-c", "codex --prompt omarchy-install-ai-cli"],
+            ["bash", "-c", "codex --prompt 'a; omarchy-install-ai-cli crush'"],
+        ):
+            argv = ["/usr/bin/foot", "--app-id=org.omarchy.agent", "-e", *program]
+            with (
+                self.subTest(program),
+                pretend_runnable(),
+                mock.patch.object(proc, "read_cmdline", return_value=argv),
+            ):
+                self.assertIsNotNone(relaunch.build_relaunch_command(client("org.omarchy.agent")))
 
     def test_a_class_in_launchers_is_saved_by_its_launcher(self):
         with (
@@ -322,10 +383,151 @@ class SandboxedWindows(DesktopDirCase):
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertIsNone(self.relaunch("steam", ["/usr/bin/steam"]))
 
+    def test_an_electron_app_that_restarted_itself_comes_back_through_its_desktop_entry(self):
+        """T3 Code did, on a changed network setting, and was missing after the next reboot."""
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        self.assertEqual(self.relaunch_restarted("exec {program} --ozone-platform=wayland"), "t3code")
+
+    def relaunch_restarted(self, script, starts=None):
+        """With `t3code` on PATH as a script, or as a link to the program named by starts."""
+        program = os.path.join(self.runtime.name, "lib", "t3code")
+        command = os.path.join(self.runtime.name, "bin", "t3code")
+        write_executable(program)
+        write_executable(command)
+        if starts:
+            os.remove(command)
+            os.symlink(os.path.join(self.runtime.name, starts), command)
+        else:
+            Path(command).write_text("#!/bin/sh\n" + script.format(program=program) + "\n")
+        with (
+            mock.patch.object(proc, "is_restarted_electron", return_value=True),
+            mock.patch.object(proc, "read_program", return_value=program),
+            mock.patch.object(relaunch.shutil, "which", side_effect={"t3code": command}.get),
+            mock.patch.object(proc, "read_cmdline", return_value=[program, "--anything", "of-its-own"]),
+        ):
+            return relaunch.build_relaunch_command(client("com.t3tools.T3Code", pid=2960649))
+
+    def test_a_restarted_electron_app_cannot_name_another_programs_entry(self):
+        """The class is its own to choose, and it may be confined by Landlock."""
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        self.assertEqual(self.relaunch_restarted("", starts="lib/t3code"), "t3code")
+        self.assertIsNone(self.relaunch_restarted("", starts="lib/other"))
+        for script in ("exec /usr/bin/other", "exec {program}-other", "exec /opt{program}"):
+            with self.subTest(script):
+                self.assertIsNone(self.relaunch_restarted(script))
+
+    def test_a_restarted_electron_app_cannot_name_a_launcher(self):
+        self.write_desktop(
+            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
+        )
+        with mock.patch.dict(config.LAUNCHERS, {"com.t3tools.T3Code": "other"}):
+            self.assertIsNone(self.relaunch_restarted("exec {program}"))
+
+    def test_a_restarted_electron_app_whose_entry_cannot_be_read_or_run_is_dropped(self):
+        for command in ("", "'open", "nosuchprogram"):
+            with self.subTest(command):
+                self.assertFalse(relaunch.does_start(command, "/usr/lib/t3code/t3code"))
+        with (
+            mock.patch.object(relaunch.shutil, "which", return_value="/usr/bin/t3code"),
+            mock.patch("builtins.open", side_effect=PermissionError),
+        ):
+            self.assertFalse(relaunch.does_start("t3code", "/usr/lib/t3code/t3code"))
+
+    def test_an_electron_app_that_restarted_itself_without_a_desktop_entry_is_dropped(self):
+        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
+            self.assertIsNone(self.relaunch("com.t3tools.T3Code", ["/usr/lib/t3code/t3code"]))
+
+    def test_a_restarted_app_with_a_flatpak_record_comes_back_through_flatpak(self):
+        write_flatpak_instance(self.runtime.name)
+        self.write_desktop("org.gnome.TextEditor.desktop", "[Desktop Entry]\nExec=gnome-text-editor\n")
+        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
+            cmd = self.relaunch("org.gnome.TextEditor", ["gnome-text-editor"])
+        self.assertEqual(cmd, "flatpak run --branch=stable --arch=x86_64 org.gnome.TextEditor")
+
     def test_a_flatpak_window_with_a_bad_app_id_is_dropped(self):
         info = "[Application]\nname=org.gnome.TextEditor;sh\n\n[Instance]\nbranch=stable\narch=x86_64\n"
         write_flatpak_instance(self.runtime.name, info=info)
         self.assertIsNone(self.relaunch("org.gnome.TextEditor", ["gnome-text-editor"]))
+
+
+class AgentInATerminal(unittest.TestCase):
+    """An agent typed at a prompt, not opened from Omarchy's menu."""
+
+    def relaunch(self, cls, is_installed=True, shell=("bash",)):
+        with (
+            mock.patch.object(proc, "iter_descendants", return_value=[77] if shell else []),
+            mock.patch.object(proc, "read_comm", return_value="bash"),
+            mock.patch.object(proc, "read_cmdline", return_value=list(shell)),
+            mock.patch.object(
+                proc, "find_descendant", side_effect=lambda pid, names: 99 if "bash" in names else None
+            ),
+            mock.patch.object(
+                relaunch.agents, "find_in_terminal", return_value=(77, ["claude", "--resume", "id"])
+            ),
+            mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
+            mock.patch.object(proc, "is_host_process", return_value=True),
+            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
+        ):
+            return relaunch.build_relaunch_command(client(cls))
+
+    def test_it_reopens_its_session_in_its_own_directory(self):
+        self.assertEqual(
+            shlex.split(self.relaunch("foot")),
+            ["foot", "-D", "/cwd/77", "sh", "-c", relaunch.THEN_PROMPT, "bash", "claude", "--resume", "id"],
+        )
+        self.assertEqual(
+            shlex.split(self.relaunch("Alacritty"))[3:],
+            ["-e", "sh", "-c", relaunch.THEN_PROMPT, "bash", "claude", "--resume", "id"],
+        )
+
+    def test_a_restored_one_is_saved_the_same_again(self):
+        first = shlex.split(self.relaunch("foot"))
+        self.assertEqual(shlex.split(self.relaunch("foot", shell=first[3:])), first)
+
+    def test_a_command_line_that_only_starts_like_ours_names_no_shell(self):
+        """Its next argument went into the saved command, and one that ended there stopped the save."""
+        for rest in ((), ("x\nlaunch y",)):
+            with self.subTest(rest):
+                shell = ("sh", "-c", relaunch.THEN_PROMPT, *rest)
+                self.assertEqual(self.relaunch("foot", shell=shell), "foot -D /cwd/77 claude --resume id")
+
+    def test_one_no_prompt_started_closes_with_its_program(self):
+        plain = "foot -D /cwd/77 claude --resume id"
+        self.assertEqual(self.relaunch("foot", shell=()), plain)
+        self.assertEqual(self.relaunch("foot", shell=("bash", "-c", "claude; read")), plain)
+
+    def test_one_that_is_not_on_path_leaves_the_shell(self):
+        self.assertEqual(self.relaunch("foot", is_installed=False), "foot -D /cwd/99")
+
+
+class TuiAtAPrompt(unittest.TestCase):
+    def test_it_goes_back_to_the_shell_it_was_typed_in(self):
+        tree, comms = {1234: [99], 99: [77]}, {77: "nvim", 99: "fish"}
+        argvs = {77: ["nvim", "my notes.md"], 99: ["/usr/bin/fish"]}
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=True),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=comms.get),
+            mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
+            mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
+        ):
+            cmd = relaunch.build_relaunch_command(client("foot", pid=1234))
+        self.assertEqual(
+            shlex.split(cmd),
+            ["foot", "-D", "/cwd/77", "sh", "-c", relaunch.THEN_PROMPT, "fish", "nvim", "my notes.md"],
+        )
+
+    def test_a_file_name_is_never_read_as_a_command(self):
+        """Quoted into a script, this one closed fish's quotes and ran the rest."""
+        name = "x\\'; touch pwned #"
+        with tempfile.TemporaryDirectory() as directory:
+            script = ["sh", "-c", relaunch.THEN_PROMPT, "true", "printf", "%s", name]
+            done = subprocess.run(script, cwd=directory, capture_output=True, text=True, check=True)
+            self.assertEqual((done.stdout, os.listdir(directory)), (name, []))
 
 
 class SandboxedTui(unittest.TestCase):

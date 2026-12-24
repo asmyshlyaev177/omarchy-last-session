@@ -10,7 +10,7 @@ import select
 import signal
 import time
 from collections import deque
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 
 from omarchy_last_session import hypr
 
@@ -58,7 +58,8 @@ def read_environ(pid: int) -> dict[str, str]:
 
 def read_comm(pid: int) -> str | None:
     try:
-        with open(f"{PROC_ROOT}/{pid}/comm") as f:
+        # Any bytes, and the kernel cuts a name at 15 of them, even inside a character.
+        with open(f"{PROC_ROOT}/{pid}/comm", encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except OSError:
         return None
@@ -147,19 +148,22 @@ def wait_for_exit(pins: dict[int, int], timeout: float) -> set[int]:
     return set(running.values())
 
 
-def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:
-    """Breadth-first search under pid for a host process whose comm is in names."""
+def iter_descendants(pid: int, max_depth: int = 5) -> Iterator[int]:
+    """Host processes under pid, nearest first."""
     queue = deque((child, 1) for child in list_children(pid))
     while queue:
         current, depth = queue.popleft()
         # A sandboxed process names itself, and what it starts is sandboxed too.
         if not is_host_process(current):
             continue
-        if read_comm(current) in names:
-            return current
+        yield current
         if depth < max_depth:
             queue.extend((child, depth + 1) for child in list_children(current))
-    return None
+
+
+def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:
+    """The nearest host process under pid whose comm is in names."""
+    return next((child for child in iter_descendants(pid, max_depth) if read_comm(child) in names), None)
 
 
 def read_namespace_inode(pid: int, kind: str) -> int | None:
@@ -173,7 +177,7 @@ def read_namespace_inode(pid: int, kind: str) -> int | None:
 def read_cgroup(pid: int) -> str | None:
     """The process's cgroup v2 path, from the "0::" line of /proc/PID/cgroup."""
     try:
-        with open(f"{PROC_ROOT}/{pid}/cgroup") as f:
+        with open(f"{PROC_ROOT}/{pid}/cgroup", encoding="utf-8", errors="replace") as f:
             paths = [line.strip()[len("0::") :] for line in f if line.startswith("0::")]
     except OSError:
         return None
@@ -183,7 +187,7 @@ def read_cgroup(pid: int) -> str | None:
 def read_status(pid: int) -> dict[str, str] | None:
     """/proc/PID/status, by field name."""
     try:
-        with open(f"{PROC_ROOT}/{pid}/status") as f:
+        with open(f"{PROC_ROOT}/{pid}/status", encoding="utf-8", errors="replace") as f:
             return dict(line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line)
     except OSError:
         return None
@@ -192,6 +196,24 @@ def read_status(pid: int) -> dict[str, str] | None:
 def is_unconfined_by_flags(status: dict[str, str]) -> bool:
     """No seccomp filter and no no_new_privs."""
     return all(status.get(field) == "0" for field in UNVERIFIABLE_CONFINEMENT)
+
+
+def read_program(pid: int) -> str | None:
+    """The program file pid runs, which the kernel names, also once an update has replaced it."""
+    try:
+        return os.readlink(f"{PROC_ROOT}/{pid}/exe").removesuffix(" (deleted)")
+    except OSError:
+        return None
+
+
+def is_bundled_electron(pid: int) -> bool:
+    """Whether pid runs an Electron of its app's own, which keeps the app as an .asar in resources
+    beside it. One that many apps share has only the default app there, and does not say whose it is."""
+    program = read_program(pid)
+    if program is None:
+        return False
+    bundled = glob.glob(os.path.join(glob.escape(os.path.dirname(program)), "resources", "*.asar"))
+    return any(os.path.basename(path) != "default_app.asar" for path in bundled)
 
 
 def get_credentials(status: dict[str, str]) -> tuple[str | None, ...] | None:
@@ -216,11 +238,35 @@ def read_lsm_label(pid: int, name: str) -> str | None:
 def is_host_process(pid: int) -> bool:
     """Whether pid runs with the compositor's credentials and namespaces, under no confinement the
     compositor lacks: the only processes whose command line the compositor may start again."""
+    status = read_status(pid)
+    return status is not None and is_unconfined_by_flags(status) and is_like_compositor(pid, status)
+
+
+def is_restarted_electron(pid: int) -> bool:
+    """An Electron app that restarted itself, after an update or a changed setting: app.relaunch()
+    starts the new process with no_new_privs, and it is a host process in every other way. The flag
+    can hide a Landlock policy as well, so this does not vouch for the command line."""
+    status = read_status(pid)
+    if status is None or status.get("NoNewPrivs") != "1" or status.get("Seccomp") != "0":
+        return False
+    return is_like_compositor(pid, status) and is_bundled_electron(pid)
+
+
+def require_compositor() -> None:
+    """Without it to compare with, every process looks sandboxed, and no window would be saved."""
+    compositor = hypr.read_compositor_pid()
+    # One that has died and not been reaped still has a status, and no namespaces.
+    if compositor is None or None in (read_namespace_inode(compositor, kind) for kind in HOST_NAMESPACES):
+        raise OSError("Hyprland is gone, so its windows cannot be told from sandboxed ones")
+
+
+def is_like_compositor(pid: int, status: dict[str, str]) -> bool:
+    """The compositor's credentials, LSM labels and namespaces."""
     compositor = hypr.read_compositor_pid()
     if compositor is None:
         return False
-    status, reference = read_status(pid), read_status(compositor)
-    if status is None or reference is None or not is_unconfined_by_flags(status):
+    reference = read_status(compositor)
+    if reference is None:
         return False
     credentials = get_credentials(status)
     if credentials is None or credentials != get_credentials(reference):

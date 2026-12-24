@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from omarchy_last_session import config, hypr, session
+from omarchy_last_session import config, hypr, proc, session
 from omarchy_last_session.restore import launch
 from tests.helpers import ConfigFileCase
 
@@ -422,7 +422,10 @@ class FirstRun(ConfigFileCase):
 class StateDirFollowsTheFile(ConfigFileCase):
     def test_a_moved_state_dir_takes_the_next_save_with_it(self):
         first, second = (os.path.join(self.config_dir.name, name) for name in ("a", "b"))
-        with mock.patch.object(hypr, "query", return_value=[]):
+        with (
+            mock.patch.object(hypr, "query", return_value=[]),
+            mock.patch.object(proc, "require_compositor"),
+        ):
             self.reload_with({"state_dir": first})
             session.save_session()
             self.reload_with({"state_dir": second})

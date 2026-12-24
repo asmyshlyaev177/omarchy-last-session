@@ -15,6 +15,7 @@ import http.server
 import json
 import os
 import pathlib
+import random
 import select
 import shlex
 import shutil
@@ -27,9 +28,15 @@ import threading
 import time
 import unittest
 import zlib
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "bin", "omarchy-last-session")
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, REPO)
+
+from omarchy_last_session.restore import dwindle  # noqa: E402
+
+SCRIPT = os.path.join(REPO, "bin", "omarchy-last-session")
 CONFIG = os.path.join(HERE, "hyprland.lua")
 DRM_CARD = os.environ.get("OLS_DRM_CARD")
 LIVE = os.environ.get("OLS_LIVE_TESTS") == "1" and all(
@@ -435,20 +442,35 @@ def tabs_by_monitor(session):
 
 def kitty_shape(listing):
     """Every OS window, tab and split of a kitty instance, with each pane named
-    by its working directory so two instances compare."""
+    by its working directory so two instances compare. Of the titles only those
+    the user gave: a shell sets its own some time after it starts."""
     return [
         [
-            (tab["title"], tab["layout"], name_panes((tab.get("layout_state") or {}).get("pairs"), tab))
+            (
+                tab["title_overridden"] and tab["title"],
+                tab["layout"],
+                name_panes((tab.get("layout_state") or {}).get("pairs"), tab),
+            )
             for tab in os_window["tabs"]
         ]
         for os_window in json.loads(listing)
     ]
 
 
+def kitty_directories(listing):
+    """Each pane's, by tab, whatever the layout: only `splits` lists its panes in a shape."""
+    return [
+        [window["cwd"] for window in tab["windows"]]
+        for os_window in json.loads(listing)
+        for tab in os_window["tabs"]
+    ]
+
+
 def name_panes(node, tab):
-    """The split tree, with pane ids replaced by the directory each pane is in:
+    """The split tree, with group ids replaced by the directory each pane is in:
     ids are assigned in the order panes open and say nothing across restarts."""
-    cwds = {window["id"]: window["cwd"] for window in tab["windows"]}
+    panes = {window["id"]: window["cwd"] for window in tab["windows"]}
+    cwds = {group["id"]: panes[group["windows"][0]] for group in tab["groups"]}
     if node is None or isinstance(node, int):
         return cwds.get(node)
     named = {side: name_panes(node[side], tab) for side in ("one", "two") if side in node}
@@ -687,6 +709,8 @@ class LiveRestore(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write("allow_remote_control socket-only\nlisten_on unix:@{}\n".format(KITTY_SOCKET))
+            # The first one is in use, and only splits has a tree to compare: kitty's own first is fat.
+            f.write("enabled_layouts splits,tall\n")
 
     def write_browser_pages(self):
         for name, html in BROWSER_PAGES.items():
@@ -845,6 +869,157 @@ class LiveRestore(unittest.TestCase):
         restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         self.assertEqual(self.boxes(), before, c.requests())
+
+    def assert_boxes_match(self, boxes, wanted, slack=3):
+        """Splits round to whole pixels."""
+        self.assertEqual(boxes.keys(), wanted.keys(), self.comp.requests())
+        for name, (workspace, at, size) in boxes.items():
+            self.assertEqual(workspace, wanted[name][0], name)
+            off = [abs(x - y) for x, y in zip(at + size, wanted[name][1] + wanted[name][2])]
+            self.assertLessEqual(max(off), slack, f"{name}: {boxes} is not {wanted}")
+
+    def tile_boxes(self):
+        return {c["class"]: (c["workspace"]["id"], c["at"], c["size"]) for c in self.comp.clients()}
+
+    def open_uneven_tiles(self):
+        """Eight tiles split by hand in an order no login repeats, two of them resized."""
+        c = self.comp
+        c.dispatch("hl.dsp.focus({ workspace = 5 })")
+        opened = {"a": address(c.open_window("foot --app-id=a"))}
+        for parent, side, name in ("arb", "bdc", "brd", "cre", "ddf", "erg", "adh"):
+            c.dispatch(f"hl.dsp.focus({{ window = {opened[parent]} }})")
+            c.dispatch(f"hl.dsp.layout('preselect {side}')")
+            opened[name] = address(c.open_window(f"foot --app-id={name}"))
+        c.dispatch(f"hl.dsp.window.resize({{ x = 700, y = 300, window = {opened['a']} }})")
+        return opened
+
+    def reboot_to_restore_tiles(self, settings=""):
+        c = self.comp
+        c.shutdown()
+        c.boot(MONITORS)
+        if settings:
+            c.lua(settings)
+        return c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+
+    def check_eight_tiles_come_back(self, **dwindle):
+        c = self.comp
+        c.boot(MONITORS)
+        options = ", ".join(f"{name} = {value}" for name, value in dwindle.items())
+        settings = f"hl.config({{ dwindle = {{ {options} }} }})"
+        c.lua(settings)
+        self.open_uneven_tiles()
+        before = self.tile_boxes()
+        self.snapshot("shutdown", "state")
+        restored = self.reboot_to_restore_tiles(settings)
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assert_boxes_match(self.tile_boxes(), before)
+
+    def test_eight_dwindle_tiles_come_back_in_their_places_and_sizes(self):
+        self.check_eight_tiles_come_back(preserve_split="true")
+
+    def test_dwindle_tiles_come_back_when_hyprland_turns_the_splits_itself(self):
+        """Its default; Omarchy sets preserve_split."""
+        self.check_eight_tiles_come_back(preserve_split="false")
+
+    def test_dwindle_tiles_come_back_at_another_split_width_multiplier(self):
+        self.check_eight_tiles_come_back(preserve_split="false", split_width_multiplier="2.0")
+
+    def test_dwindle_tiles_keep_their_places_around_a_group_and_a_missing_window(self):
+        c = self.comp
+        c.boot(MONITORS)
+        opened = self.open_uneven_tiles()
+        c.dispatch(f"hl.dsp.focus({{ window = {opened['f']} }})")
+        c.dispatch(f"hl.dsp.group.toggle({{ window = {opened['f']} }})")
+        c.open_window("foot --app-id=tab")
+        before = self.tile_boxes()
+        self.assertEqual(before["tab"], before["f"])
+        self.snapshot("shutdown", "state")
+        state = os.path.join(self.work, "state", "session.json")
+        with open(state) as f:
+            saved = json.load(f)
+        next(w for w in saved["windows"] if w["class"] == "g")["cmd"] = "true"
+        with open(state, "w") as f:
+            json.dump(saved, f)
+        restored = self.reboot_to_restore_tiles()
+        self.assertIn("no window turned up for g", restored.stderr)
+        after = self.tile_boxes()
+        # g's half goes to e, the tile it was split from.
+        e_at, e_size = before["e"][1:]
+        g_at, g_size = before["g"][1:]
+        before["e"] = (5, e_at, [g_at[0] + g_size[0] - e_at[0], e_size[1]])
+        del before["g"]
+        # A group's bar is not part of the box it reports, so its split can be off by its height.
+        self.assert_boxes_match(after, before, slack=30)
+
+    def test_a_terminal_whose_program_fails_at_restore_keeps_its_tile(self):
+        """An agent typed at a prompt: started again at one login, failing at the next."""
+        c = self.comp
+        c.boot(MONITORS)
+        opened = self.open_uneven_tiles()
+        prompt = os.path.join(self.work, "prompt")
+        with open(prompt, "w") as f:
+            f.write("agy\n")
+        starts = os.path.join(c.home, ".agy-starts")
+
+        def count_starts():
+            with open(starts) as f:
+                return len(f.readlines())
+
+        c.dispatch(f"hl.dsp.focus({{ window = {opened['d']} }})")
+        c.open_window(f"foot -D {self.project} bash --rcfile {prompt} -i")
+        wait_for(lambda: os.path.exists(starts), "the agent to start")
+        before = self.tile_boxes()
+        self.snapshot("shutdown", "state")
+        self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
+        self.assertEqual(count_starts(), 2)
+        self.assert_boxes_match(self.tile_boxes(), before)
+
+        saved = self.snapshot("shutdown", "state")
+        command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
+        self.assertEqual(shlex.split(command)[-2:], ["bash", "agy"])
+        with open(os.path.join(c.home, ".agy-fails"), "w"):
+            pass
+        self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
+        self.assertEqual(count_starts(), 3)
+        self.assert_boxes_match(self.tile_boxes(), before)
+
+    def test_any_dwindle_arrangement_can_be_split_again(self):
+        """Random ones, one after another, in one compositor that has to live through them."""
+        c = self.comp
+        c.boot(MONITORS)
+        c.dispatch("hl.dsp.focus({ workspace = 5 })")
+        for name in "abcdefg":
+            c.open_window(f"foot --app-id={name}")
+        c.dispatch("hl.dsp.focus({ workspace = 1 })")
+        pick = random.Random(9)
+
+        def random_tree(tiles):
+            if len(tiles) == 1:
+                return tiles[0]
+            at = pick.randrange(1, len(tiles))
+            ratio = pick.uniform(0.7, 1.3)
+            return dwindle.Split(pick.randrange(2), ratio, random_tree(tiles[:at]), random_tree(tiles[at:]))
+
+        def arrange(tree):
+            dwindle.rebuild(tree, {client["address"]: client for client in c.clients()})
+            return self.tile_boxes()
+
+        def shuffled():
+            return pick.sample([client["address"] for client in c.clients()], 7)
+
+        with mock.patch.dict(os.environ, c.env):
+            options = dwindle.read_options()
+            for number in range(25):
+                with self.subTest(number):
+                    wanted = arrange(random_tree(shuffled()))
+                    boxes = {
+                        client["address"]: dwindle.to_box(client["at"], client["size"])
+                        for client in c.clients()
+                    }
+                    arrange(random_tree(shuffled()))
+                    self.assert_boxes_match(arrange(dwindle.build_tree(boxes, options)), wanted)
+        self.assertIsNone(c.hypr.poll(), c.log_tail("hyprland"))
+        self.assertFalse(any(client["floating"] for client in c.clients()))
 
     def test_session_round_trips_across_a_reboot(self):
         self.comp.boot(MONITORS)
@@ -1492,11 +1667,15 @@ class LiveRestore(unittest.TestCase):
         pid = c.open_window("kitty")["pid"]
         # Its window maps before it listens on its socket.
         wait_for(lambda: c.kitten(pid, "ls", check=False), "kitty to listen")
+        # An overlay takes a pane id and no group id, so the ids of later panes and groups differ.
+        overlay = c.kitten(pid, "launch", "--type=overlay").strip()
+        c.kitten(pid, "close-window", "--match", f"id:{overlay}")
         c.kitten(pid, "launch", "--type=window", "--location=vsplit", "--cwd=/usr")
         c.kitten(pid, "launch", "--type=window", "--location=hsplit", "--cwd=/var")
         c.kitten(pid, "launch", "--type=tab", "--tab-title=logs", "--cwd=/etc")
         before = kitty_shape(c.kitten(pid, "ls"))
         self.assertEqual(len(before[0]), 2, before)
+        self.assertIn("one", before[0][0][2], "the tab has no splits")
 
         saved = self.snapshot("shutdown", "state")
         kitty_windows = [w for w in saved["windows"] if w["class"] == "kitty"]
@@ -1515,6 +1694,33 @@ class LiveRestore(unittest.TestCase):
             lambda: c.kitten(live[0]["pid"], "ls", check=False), "the restored kitty to describe itself"
         )
         self.assertEqual(kitty_shape(listing), before, c.requests())
+
+    def test_an_agent_typed_in_a_kitty_pane_comes_back_in_its_pane(self):
+        c = self.comp
+        c.boot(MONITORS)
+        self.write_kitty_config()
+        prompt, starts = os.path.join(self.work, "prompt"), os.path.join(c.home, ".agy-starts")
+        with open(prompt, "w") as f:
+            f.write("agy\n")
+        pid = c.open_window("kitty")["pid"]
+        wait_for(lambda: c.kitten(pid, "ls", check=False), "kitty to listen")
+        launch = ("launch", "--type=window", "--location=vsplit", "--cwd=/usr")
+        c.kitten(pid, *launch, "bash", "--rcfile", prompt, "-i")
+        wait_for(lambda: os.path.exists(starts), "the agent to start")
+        before = kitty_directories(c.kitten(pid, "ls"))
+        self.snapshot("shutdown", "state")
+        c.shutdown()
+        # It fails this time, and its pane stays.
+        with open(os.path.join(c.home, ".agy-fails"), "w"):
+            pass
+        c.boot(MONITORS)
+        restored = c.run_script("restore", os.path.join(self.work, "state"))
+        self.assertEqual(restored.stderr, "", restored.stdout + "\n" + c.log_tail("hyprland"))
+        live = wait_for(lambda: [w for w in c.clients() if w["class"] == "kitty"], "kitty to come back")
+        listing = wait_for(lambda: c.kitten(live[0]["pid"], "ls", check=False), "kitty to listen again")
+        self.assertEqual(kitty_directories(listing), before)
+        wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
+        self.assertEqual(kitty_directories(c.kitten(live[0]["pid"], "ls")), before)
 
     def test_a_session_from_two_monitors_comes_back_on_one(self):
         """Undocked between logins. The second monitor's windows have nowhere
