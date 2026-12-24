@@ -6,6 +6,7 @@ import fcntl
 import glob
 import json
 import os
+import shlex
 import stat
 import tempfile
 import time
@@ -71,6 +72,8 @@ class GroupSeat(NamedTuple):
 def save_session() -> int:
     windows = snapshot_windows()
     write_session(windows)
+    # Only now: had the write failed, the last snapshot would still need them.
+    drop_unused_kitty_sessions(windows)
     return len(windows)
 
 
@@ -210,12 +213,15 @@ def read_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
 
 
 def write_kitty_sessions(texts: dict[int, str]) -> None:
-    """One file for each. Files left by instances that are gone are dropped."""
-    written = {config.KITTY_SESSION_FILE.format(pid=pid): text for pid, text in texts.items()}
-    for path, text in written.items():
-        write_private(path, text)
+    """One file for each."""
+    for pid, text in texts.items():
+        write_private(config.KITTY_SESSION_FILE.format(pid=pid), text)
+
+
+def drop_unused_kitty_sessions(windows: list[SavedWindow]) -> None:
+    """The files of instances that are gone, which no saved window's command names."""
     for path in glob.glob(config.KITTY_SESSION_GLOB):
-        if path not in written:
+        if not any(shlex.quote(path) in window["cmd"] for window in windows):
             os.unlink(path)
 
 

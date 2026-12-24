@@ -472,6 +472,17 @@ class KittySessions(StateDirCase):
         self.assertFalse(os.path.exists(stale))
         self.assertTrue(os.path.exists(self.path_for(7)))
 
+    def test_a_snapshot_that_cannot_be_written_leaves_the_last_ones_kitty_files(self):
+        """It still names the file of a kitty closed since, which would reopen without its tabs."""
+        before = self.save_kitty([client("kitty", pid=7), client("kitty", pid=8)])
+        with (
+            mock.patch.object(session, "write_session", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_kitty([client("kitty", pid=8)])
+        self.assertEqual(self.read_session(), before)
+        self.assertTrue(os.path.exists(self.path_for(7)))
+
     def test_a_kitty_taken_out_of_the_terminals_table_gets_no_session_file(self):
         """Without the table entry there is no binary to replay the file with,
         so each of its windows is relaunched from its command line instead."""
