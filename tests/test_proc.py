@@ -1,5 +1,6 @@
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -75,6 +76,11 @@ class FindDescendant(unittest.TestCase):
         pretend_host_process(self)
         self.assertEqual(self.search({1: [2], 2: [3], 3: []}, {3: "nvim"}), 3)
 
+    def test_finds_the_process_it_starts_from(self):
+        """A terminal window's own program, when no shell started it."""
+        pretend_host_process(self)
+        self.assertEqual(self.search({}, {1: "nvim"}), 1)
+
     def test_stops_at_max_depth(self):
         pretend_host_process(self)
         self.assertIsNone(self.search({1: [2], 2: [3], 3: [4], 4: []}, {4: "nvim"}, max_depth=2))
@@ -97,6 +103,28 @@ class FindDescendant(unittest.TestCase):
 
 
 HOST_NAMESPACES_ALL = proc.HOST_NAMESPACES
+
+
+class ListTerminalSessions(FakeProc):
+    def write_stat(self, pid, session, tty, started, comm="zsh"):
+        fields = ["S", "1", str(pid), str(session), str(tty), *["0"] * 14, str(started), "0"]
+        self.write(pid, "stat", f"{pid} ({comm}) {' '.join(fields)}\n")
+
+    def list_under(self, children):
+        with mock.patch.object(proc, "list_children", return_value=children):
+            return proc.list_terminal_sessions(1)
+
+    def test_the_oldest_comes_first_whatever_its_pid(self):
+        """Pids start over, and /proc lists children by the thread that started them."""
+        self.write_stat(40, 40, 34816, 900)
+        self.write_stat(7, 7, 34817, 1000, comm="a) S 9 (b")
+        self.assertEqual(self.list_under([7, 40]), [40, 7])
+
+    def test_what_is_on_no_terminal_of_its_own_is_left_out(self):
+        self.write_stat(5, 5, 0, 10)
+        self.write_stat(6, 1, 34816, 20)
+        self.write_stat(8, 8, 34817, 30)
+        self.assertEqual(self.list_under([5, 6, 8, 404]), [8])
 
 
 class IsHostProcess(FakeProc):
@@ -233,6 +261,82 @@ class IsHostProcess(FakeProc):
     def test_no_new_privs_is_not_even_when_the_compositor_runs_under_it(self):
         """Landlock rules do not show in /proc at all."""
         self.assertFalse(self.check({"NoNewPrivs": 1}, {"NoNewPrivs": 1}))
+
+    def test_a_compositor_that_is_gone_is_an_error(self):
+        self.make(self.OWN)
+        proc.require_compositor()
+        # Dead and not reaped: its status can still be read.
+        os.remove(os.path.join(self.root.name, str(self.OWN), "ns", "mnt"))
+        with self.assertRaises(OSError):
+            proc.require_compositor()
+        with mock.patch.object(proc.hypr, "read_compositor_pid", return_value=None):
+            self.assertRaises(OSError, proc.require_compositor)
+
+    def test_a_name_that_is_not_utf8_is_read(self):
+        """The kernel cuts one at 15 bytes, even inside a character, and one such stopped every save."""
+        self.make(self.OWN)
+        self.make(self.THEIRS)
+        directory = os.path.join(self.root.name, str(self.THEIRS))
+        for name in ("comm", "status"):
+            path = os.path.join(directory, name)
+            old = b""
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    old = f.read()
+            with open(path, "wb") as f:
+                f.write((b"Name:\t" if name == "status" else b"") + b"caf\xc3\n" + old)
+        self.assertEqual(proc.read_comm(self.THEIRS), "caf\ufffd")
+        self.assertTrue(proc.is_host_process(self.THEIRS))
+
+    def restarted(self, asar="app.asar", **theirs):
+        shutil.rmtree(os.path.join(self.root.name, str(self.THEIRS)), ignore_errors=True)
+        self.make(self.OWN)
+        self.make(self.THEIRS, **{"NoNewPrivs": 1, **theirs})
+        program = os.path.join(self.root.name, "lib", "t3code")
+        os.makedirs(os.path.join(program, "resources"), exist_ok=True)
+        if asar:
+            self.write("lib/t3code/resources", asar, "")
+        os.symlink(os.path.join(program, "t3code"), os.path.join(self.root.name, str(self.THEIRS), "exe"))
+        return proc.is_restarted_electron(self.THEIRS)
+
+    def test_an_electron_app_with_only_no_new_privs_restarted_itself(self):
+        self.assertTrue(self.restarted())
+        self.assertFalse(proc.is_host_process(self.THEIRS))
+
+    def test_a_program_that_an_update_replaced_keeps_its_name(self):
+        self.assertTrue(self.restarted())
+        link = os.path.join(self.root.name, str(self.THEIRS), "exe")
+        program = os.readlink(link)
+        os.remove(link)
+        os.symlink(program + " (deleted)", link)
+        self.assertEqual(proc.read_program(self.THEIRS), program)
+
+    def test_an_app_on_a_shared_electron_is_not_told_from_another(self):
+        self.assertFalse(self.restarted(asar="default_app.asar"))
+
+    def test_another_program_with_no_new_privs_did_not(self):
+        self.assertFalse(self.restarted(asar=None))
+
+    def test_an_electron_app_confined_in_any_other_way_did_not(self):
+        for name, theirs in {
+            "seccomp": {"Seccomp": 2},
+            "groups": {"Groups": "1000 "},
+            "mount namespace": {"own_namespaces": ("user",)},
+            "label": {"labels": {"attr/current": "notes (enforce)"}},
+        }.items():
+            with self.subTest(name):
+                self.assertFalse(self.restarted(**theirs))
+
+    def test_an_app_whose_program_or_compositor_is_gone_did_not(self):
+        self.assertTrue(self.restarted())
+        os.remove(os.path.join(self.root.name, str(self.THEIRS), "exe"))
+        self.assertFalse(proc.is_restarted_electron(self.THEIRS))
+        self.assertTrue(self.restarted())
+        os.remove(os.path.join(self.root.name, str(self.OWN), "status"))
+        self.assertFalse(proc.is_restarted_electron(self.THEIRS))
+
+    def test_an_electron_app_without_the_flag_did_not(self):
+        self.assertFalse(self.restarted(NoNewPrivs=0))
 
     def test_a_status_that_does_not_say_whether_a_filter_runs_is_not(self):
         self.write_status_without("NoNewPrivs", "Seccomp")

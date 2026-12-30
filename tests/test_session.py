@@ -1,14 +1,17 @@
+import glob
 import io
 import json
 import os
+import shlex
 import signal
 import sys
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import config, hypr, kitty, proc, sandbox, session
+from omarchy_last_session import chromium, config, hypr, kitty, proc, relaunch, sandbox, session
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
@@ -37,6 +40,48 @@ class Save(StateDirCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(len([line for line in lines if "no-launcher-anywhere" in line]), 1)
         self.assertEqual(len([line for line in lines if "no-launcher-either" in line]), 1)
+
+    def test_a_window_that_cannot_be_read_does_not_keep_the_others_from_being_saved(self):
+        def build(window, *_):
+            if window["class"] == "odd":
+                raise KeyError("--token=hunter2")
+            return "foot"
+
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=build),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            self.save_with([client("odd"), client("foot")])
+        self.assertEqual([w["class"] for w in self.read_session()], ["foot"])
+        self.assertIn("could not save odd", out.getvalue())
+        self.assertNotIn("hunter2", out.getvalue())
+
+    def test_a_compositor_that_goes_during_a_save_keeps_the_last_snapshot(self):
+        """Every window then looks sandboxed. An empty snapshot took its place."""
+        self.write_session([{"class": "code"}])
+        files = {name: os.path.join(self.dir.name, f"kitty-{name}.session") for name in ("7", "8")}
+        for path in files.values():
+            with open(path, "w") as f:
+                f.write("launch nvim\n")
+        with (
+            mock.patch.object(kitty, "build_session_text", return_value="launch\n"),
+            mock.patch.object(proc, "require_compositor", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_with([client("kitty", pid=7)])
+        self.assertEqual(self.read_session(), [{"class": "code"}])
+        for path in files.values():
+            with open(path) as f:
+                self.assertEqual(f.read(), "launch nvim\n")
+
+    def test_an_error_that_is_not_one_windows_keeps_the_last_snapshot(self):
+        self.write_session([{"class": "code"}])
+        with (
+            mock.patch.object(session.relaunch, "build_relaunch_command", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_with([client("foot")])
+        self.assertEqual(self.read_session(), [{"class": "code"}])
 
     def test_second_window_of_one_process_is_not_respawned(self):
         two = [
@@ -74,16 +119,78 @@ class Save(StateDirCase):
             client("google-chrome", pid=7),
             client("google-chrome", pid=7),
         ]
-        with pretend_runnable():
+        with pretend_runnable(), mock.patch.object(chromium, "find_open_profile", return_value="Profile 1"):
             self.save_with(three, cmdline=(chrome,))
+        browser = f"{chrome} --restore-last-session '--profile-directory=Profile 1'"
+        app = f"{chrome} --app=https://web.whatsapp.com/ --profile-directory=Default"
         self.assertEqual(
             [(w["class"], w["spawn"], w["cmd"]) for w in self.read_session()],
             [
-                ("chrome-web.whatsapp.com__-Default", True, f"{chrome} --app=https://web.whatsapp.com/"),
-                ("google-chrome", True, f"{chrome} --restore-last-session"),
-                ("google-chrome", False, f"{chrome} --restore-last-session"),
+                ("chrome-web.whatsapp.com__-Default", True, app),
+                ("google-chrome", True, browser),
+                ("google-chrome", False, browser),
             ],
         )
+
+
+class TerminalWindowsOfOneProcess(StateDirCase):
+    """ghostty and kitty can run every window in one process, so what runs under it is in one of
+    them. Each window had the first agent found there, and one conversation came back in all."""
+
+    TERMINAL = 7
+    COMMS = {7: "ghostty", 20: "bash", 21: "opencode", 30: "bash", 40: "nvim", 50: "bash"}
+    CHILDREN = {7: [20, 30, 40, 50], 20: [21]}
+    CWDS = {20: "/a", 21: "/a", 30: "/b", 40: "/c", 50: "/d", 7: "/"}
+
+    def save(self, windows, sessions):
+        """Windows as (stableId, workspace), in the order Hyprland lists them."""
+        clients = [
+            client("com.mitchellh.ghostty", pid=self.TERMINAL, stableId=stable, workspace={"id": ws})
+            for stable, ws in windows
+        ]
+        argvs = {pid: [comm] for pid, comm in self.COMMS.items()}
+        with (
+            mock.patch.object(hypr, "query", return_value=clients),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
+            mock.patch.object(proc, "list_terminal_sessions", return_value=sessions),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: self.CHILDREN.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=self.COMMS.get),
+            mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
+            mock.patch.object(proc, "read_cwd", side_effect=self.CWDS.get),
+            pretend_runnable(),
+        ):
+            session.save_session()
+        return {w["workspace"]["id"]: shlex.split(w["cmd"])[1:] for w in self.read_session()}
+
+    def test_each_window_comes_back_with_what_it_ran(self):
+        saved = self.save(
+            [("1800000d", 4), ("18000007", 2), ("18000009", 3), ("18000005", 1)], [20, 30, 40, 50]
+        )
+        prompt = ["sh", "-c", relaunch.THEN_PROMPT, "bash"]
+        self.assertEqual(
+            saved,
+            {
+                1: ["--working-directory=/a", "-e", *prompt, "opencode"],
+                2: ["--working-directory=/b"],
+                3: ["--working-directory=/c", "-e", "nvim"],
+                4: ["--working-directory=/d"],
+            },
+        )
+
+    def test_a_window_nothing_was_found_for_gets_no_other_windows_program(self):
+        saved = self.save([("1", 1), ("2", 2)], [20])
+        self.assertIn("opencode", saved[1])
+        self.assertEqual(saved[2], [f"--working-directory={relaunch.HOME}"])
+
+    def test_a_sandboxed_window_does_not_shift_the_others(self):
+        with mock.patch.object(proc, "is_host_process", side_effect=lambda pid: pid != 30):
+            saved = self.save([("1", 1), ("2", 2), ("3", 3)], [20, 30, 40])
+        self.assertEqual(saved[2], [f"--working-directory={relaunch.HOME}"])
+        self.assertEqual(saved[3], ["--working-directory=/c", "-e", "nvim"])
+
+    def test_a_lone_window_is_searched_whole(self):
+        """Its tabs and splits are all under the process, and any of them may hold the program."""
+        self.assertEqual(self.save([("1", 1)], [50])[1], ["--working-directory=/c", "-e", "nvim"])
 
 
 class SecondWindowOfOneProcess(StateDirCase):
@@ -303,6 +410,39 @@ class PrivateState(StateDirCase):
         self.assertEqual(err, "")
         self.assertEqual(mode_of(self.session), 0o600)
 
+    def test_an_invalid_snapshot_or_window_does_not_end_restore(self):
+        os.mkdir(self.state)
+        for bad in ("[" * 10000, "null", "[]", "42"):
+            Path(self.session).write_text(bad)
+            self.assertEqual(self.load_quietly()[0], [])
+        good = saved_window("notes")
+        self.write_session(
+            [
+                None,
+                {},
+                dict(good, cmd="'"),
+                dict(good, size=[]),
+                dict(good, workspace=None),
+                dict(good, at=["1", 2]),
+                good,
+            ]
+        )
+        self.assertEqual(self.load_quietly()[0], [good])
+
+    def test_restarted_electron_is_separate_and_revocable(self):
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=False),
+            mock.patch.object(sandbox, "build_sandbox_command", return_value=None),
+            mock.patch.object(proc, "is_restarted_electron", return_value=True),
+            mock.patch.object(proc, "read_program", return_value="/bin/true"),
+        ):
+            self.assertEqual(self.save_with([client("notes")]), 0)
+            with mock.patch.dict(config.RESTARTED_ELECTRON, {"notes": "/bin/true"}):
+                self.assertEqual(self.save_with([client("notes")], cmdline=["notes", "secret"]), 1)
+                self.assertEqual(self.read_session(), [])
+                self.assertEqual(self.load_quietly()[0][0]["cmd"], "/bin/true")
+            self.assertEqual(self.load_quietly()[0], [])
+
     def test_a_missing_snapshot_is_not_an_error(self):
         self.assertEqual(self.load_quietly(), ([], ""))
         self.assertEqual(mode_of(self.state), 0o700, "the directory is set up on the first read")
@@ -361,7 +501,8 @@ class KittySessions(StateDirCase):
         return self.read_session()
 
     def path_for(self, pid):
-        return os.path.join(self.dir.name, f"kitty-{pid}.session")
+        paths = glob.glob(os.path.join(self.dir.name, f"kitty-{pid}-*.session"))
+        return paths[0] if paths else os.path.join(self.dir.name, f"kitty-{pid}.session")
 
     def test_the_session_file_is_written_and_named_in_the_command(self):
         saved = self.save_kitty([client("kitty", pid=7)])
@@ -374,6 +515,24 @@ class KittySessions(StateDirCase):
         self.addCleanup(os.umask, os.umask(0o000))
         self.save_kitty([client("kitty", pid=7)])
         self.assertEqual(mode_of(self.path_for(7)), 0o600)
+
+    def test_a_window_of_another_class_comes_back_with_its_kitty(self):
+        saved = self.save_kitty([client("notes", pid=7), client("kitty", pid=7)])
+        self.assertEqual(
+            [(w["cmd"], w["spawn"]) for w in saved],
+            [(f"kitty --session {self.path_for(7)}", True), (f"kitty --session {self.path_for(7)}", False)],
+        )
+
+    def test_a_kitty_whose_tabs_cannot_be_read_is_saved_without_them(self):
+        with (
+            mock.patch.object(kitty, "build_session_text", side_effect=KeyError(2)),
+            mock.patch.object(proc, "find_descendant", return_value=None),
+            mock.patch.object(proc, "read_cwd", return_value="/srv"),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+        ):
+            self.save_with([client("kitty", pid=7)])
+        self.assertEqual([w["cmd"] for w in self.read_session()], ["kitty -d /srv"])
+        self.assertIn("could not read the tabs of kitty 7", err.getvalue())
 
     def test_a_second_window_of_one_kitty_is_not_launched_again(self):
         two = [client("kitty", pid=7), client("kitty", pid=7)]
@@ -409,6 +568,41 @@ class KittySessions(StateDirCase):
         self.save_kitty([client("kitty", pid=7)])
         self.assertFalse(os.path.exists(stale))
         self.assertTrue(os.path.exists(self.path_for(7)))
+
+    def test_a_snapshot_that_cannot_be_written_leaves_the_last_ones_kitty_files(self):
+        """It still names the file of a kitty closed since, which would reopen without its tabs."""
+        before = self.save_kitty([client("kitty", pid=7), client("kitty", pid=8)])
+        with (
+            mock.patch.object(session, "write_session", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.save_kitty([client("kitty", pid=8)])
+        self.assertEqual(self.read_session(), before)
+        self.assertTrue(os.path.exists(self.path_for(7)))
+
+    def test_a_failed_snapshot_preserves_changed_panes_for_the_same_pid(self):
+        before = self.save_kitty([client("kitty", pid=7)])
+        previous = Path(self.path_for(7))
+        with mock.patch.object(session, "write_session", side_effect=OSError), self.assertRaises(OSError):
+            self.save_kitty([client("kitty", pid=7)], text="new_tab changed\n")
+        self.assertEqual(self.read_session(), before)
+        self.assertEqual(previous.read_text(), self.TEXT)
+
+    def test_cleanup_cannot_escape_a_state_directory_with_brackets(self):
+        root = Path(self.dir.name)
+        state, other = root / "test[1]", root / "test1"
+        state.mkdir()
+        other.mkdir()
+        for directory in (state, other):
+            (directory / "kitty-7.session").touch()
+        (state / "kitty-x.session").mkdir()
+        (state / "kitty-8.session").mkdir()
+        self.use_state_dir(str(state))
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.save_with([]), 0)
+        self.assertFalse((state / "kitty-7.session").exists())
+        self.assertTrue((other / "kitty-7.session").exists())
+        self.assertTrue((state / "kitty-x.session").is_dir())
 
     def test_a_kitty_taken_out_of_the_terminals_table_gets_no_session_file(self):
         """Without the table entry there is no binary to replay the file with,

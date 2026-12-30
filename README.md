@@ -34,6 +34,8 @@ Find a window's class with `hyprctl clients -j | jq '.[].class'`. The change tak
 omarchy plugin update io.github.asmyshlyaev177.last-session
 ```
 
+After this update, leave the desktop running for at least 90 seconds and check that a fresh snapshot was written before logging out. Older snapshots fail the stricter replay checks.
+
 ## Remove
 
 ```sh
@@ -84,8 +86,9 @@ The plugin reopens windows. What is inside them comes from each app's own persis
 | Obsidian | the last open vaults |
 | VS Code | its own windows and the folders open in them |
 | Dolphin | open tabs, with *Settings → Startup → "same locations as when closed"* |
-| kitty | its OS windows, tabs, splits and directories, with remote control on |
+| kitty | its OS windows, tabs, splits, directories, and the TUI or agent in each pane, with remote control on |
 | a terminal | the shell's last directory, or a TUI (`yazi`, `nvim`, `vim`, `btop`, `htop`, `ranger`, `lf`) in its own |
+| Claude Code, Codex, Antigravity, Grok, GitHub Copilot, pi | the conversation, on a local model too, whether opened from Omarchy's menu or typed in a terminal |
 
 Terminals supported out of the box: ghostty, kitty, foot, alacritty. Another is one line under `[terminals]` in the config file.
 
@@ -98,15 +101,29 @@ listen_on unix:${XDG_RUNTIME_DIR}/kitty-{kitty_pid}
 
 Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` socket but not this file.
 
+Two pi windows opened in one directory are told apart by an extension that notes each window's session ID in `$XDG_RUNTIME_DIR`. Add it with:
+
+```sh
+mkdir -p ~/.pi/agent/extensions
+ln -s ~/.config/omarchy/plugins/io.github.asmyshlyaev177.last-session/extensions/pi-session.ts ~/.pi/agent/extensions/omarchy-last-session.ts
+```
+
+Delete that link when you remove the plugin.
+
 ## Limits
 
-- Dwindle restores tile order on ordinary workspaces with two or more tiles when the saved and live split arrangements match. Grouped or fullscreen windows and missing or extra tiles trigger normal placement. Hyprland determines split sizes.
+- Dwindle rebuilds ordinary tiled workspaces from the saved rectangles. Missing tiles give their space to neighbours. Extra and fullscreen tiles are placed last when rebuilding. Group bars and ambiguous splits can affect sizes. A workspace with an excluded tile or a tile already open at login keeps its current layout.
 - Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
-- Omarchy agent terminals use an exact session ID when available. For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`). While saving, the plugin captures the ID from the live window title and records it in that window’s launch command. On the next login, restore uses the saved ID or opens the Codex session picker if the command has no ID. Other harnesses reopen normally if an exact ID is unavailable.
+- Agent recovery depends on a saved conversation that can be identified. OpenCode and Kilo require an explicit `--session` ID. Recognized Omarchy launches drop the starting prompt. Custom wrappers and programs outside the supported formats may replay their original arguments. Exclude those windows if they run one-off jobs. Agents typed in a supported terminal reopen without their original options, including permission limits and a Codex `--profile`. They keep the Codex, Claude or Grok account directory they ran with.
+- For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
+- Electron apps that restart themselves can be omitted. [Enable individual apps](#restarted-electron-apps) only if you trust them.
+- A Chromium-based browser reopens the profile that was open. With several open, only the one used last comes back. A web app keeps its original profile flag when the directory cannot be determined.
 - Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
+- A late replacement can still be confused with another window of the same app. Windows already grouped when they appear are left alone during pairing.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.
 - Titles and floating geometry changed in the last minute before a crash. A clean shutdown loses neither.
+- A terminal that runs several windows in one process, as ghostty and kitty can, reopens one program in each window. With tabs or splits as well, some programs are left out. kitty with remote control on has neither limit.
 - Same-class windows from one process are told apart by their titles, so two showing the same thing can end up in each other's places. Every pairing is logged.
 
 Restore refuses to run when more than three windows are already open, so enabling the plugin mid-session reopens nothing. It also runs only once per Hyprland session, so a shell restart, such as the one `omarchy update` ends with, reopens nothing either. Running `restore` from a terminal still reopens the session.
@@ -131,15 +148,27 @@ The config file is `~/.config/omarchy/last-session.ini`. The plugin writes it th
 | `title_settle` | seconds restore waits for an app's windows to turn up and for their titles to stop changing, which is what tells a browser's windows apart | `5` |
 | `max_preexisting_windows` | windows that may already be open before restore refuses to run | `3` |
 
-Three tables, one row per window class:
+Each table has one row per window class.
 
 | Section | Row | Ships with |
 | --- | --- | --- |
 | `[terminals]` | `class = binary, working-directory flag[, flag that runs a program]` | kitty, foot, Alacritty, ghostty |
 | `[chromium-browsers]` | `class = profile directory under ~/.config`; each gets `--restore-last-session` and the clean-exit mark, and is asked to quit first when it runs with no window, as Omarchy keeps the default browser | Brave, Chromium, Chrome, Edge |
 | `[launchers]` | `class = program` that reopens the window in place of its own command line, when the program is installed | Game Vibes Studio |
+| `[restarted-electron]` | `class = absolute executable path` | empty |
 
 Lists are comma separated. Quotes around a value are dropped, `#` after a value starts a comment, and a `state_dir` that is not absolute is taken from your home. Steam and AppImages need no entry: their command lines cannot be replayed, so each is relaunched through its `.desktop` entry.
+
+### Restarted Electron apps
+
+This feature is off by default. To enable T3 Code, add the following section to `~/.config/omarchy/last-session.ini`, or uncomment the example in an existing section.
+
+```ini
+[restarted-electron]
+com.t3tools.T3Code = /usr/lib/t3code/t3code
+```
+
+For another bundled Electron app, use its window class and the exact path shown by `readlink /proc/PID/exe` for its window process. Only trust a binary you are willing to launch directly. It starts without the original arguments, wrapper or Landlock policy. Remove its row to revoke the opt-in, even after a snapshot was taken.
 
 ### Open it from the Omarchy menu
 
@@ -183,6 +212,8 @@ All four files live in `~/.local/state/omarchy-last-session`.
 
 ## Development
 
+Run the unit suite in a disposable container. The shim tests exercise power actions with stand-in scripts. Use the VM for live tests on a desktop.
+
 ```sh
 python3 -m unittest discover -s tests -v
 uvx ruff check . && uvx ruff format --check .
@@ -203,6 +234,8 @@ The code is the `omarchy_last_session` package; `bin/omarchy-last-session` only 
 | `hypr` | `hyprctl` requests, the event socket, Lua quoting, monitor and window views |
 | `relaunch` | recovery of a window's relaunch command |
 | `chromium` | what a Chromium-based browser needs before it restores its tabs: the clean-exit mark, and no copy of it running with no window |
+| `profiles` | Chromium web-app profile matching |
+| `agents`, `conversations` | agent launch commands and conversation lookup |
 | `kitty` | a kitty instance's tabs and splits, rendered as a session file |
 | `session` | the snapshot file, the daemon's schedule, the graceful quit at shutdown |
 | `restore` | the restore pass |

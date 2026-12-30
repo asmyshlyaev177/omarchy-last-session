@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from omarchy_last_session import config, hypr, session
+from omarchy_last_session import config, hypr, proc, session
 from omarchy_last_session.restore import launch
 from tests.helpers import ConfigFileCase
 
@@ -98,8 +98,6 @@ class Values(ConfigFileCase):
             config.DISABLE_FLAG,
             config.LAST_SHUTDOWN_FILE,
             config.LAST_RESTORE_FILE,
-            config.KITTY_SESSION_FILE,
-            config.KITTY_SESSION_GLOB,
         ):
             self.assertEqual(os.path.dirname(path), config.STATE_DIR, path)
 
@@ -149,6 +147,11 @@ class Tables(ConfigFileCase):
         self.assertEqual(config.RESTORE_FLAGS, {"vivaldi-stable": config.RESTORE_FLAG})
         self.assertIn("vivaldi-stable", config.SESSION_KEEPING_CLASSES)
         self.assertNotIn("brave-browser", config.SESSION_KEEPING_CLASSES)
+
+    def test_restarted_electron_is_an_empty_opt_in_table(self):
+        self.assertEqual(config.RESTARTED_ELECTRON, {})
+        self.reload_with("[restarted-electron]\nNotes = /opt/notes/notes\n")
+        self.assertEqual(config.RESTARTED_ELECTRON, {"Notes": "/opt/notes/notes"})
 
     def test_a_launchers_row_names_the_program_for_a_class(self):
         self.reload_with({"launchers": {"my-app": "my-app-launch"}})
@@ -422,7 +425,10 @@ class FirstRun(ConfigFileCase):
 class StateDirFollowsTheFile(ConfigFileCase):
     def test_a_moved_state_dir_takes_the_next_save_with_it(self):
         first, second = (os.path.join(self.config_dir.name, name) for name in ("a", "b"))
-        with mock.patch.object(hypr, "query", return_value=[]):
+        with (
+            mock.patch.object(hypr, "query", return_value=[]),
+            mock.patch.object(proc, "require_compositor"),
+        ):
             self.reload_with({"state_dir": first})
             session.save_session()
             self.reload_with({"state_dir": second})

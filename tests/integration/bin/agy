@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for an agent with no conversation yet: it holds no session open, and counts its
+# starts. With ~/.agy-fails there it exits at once, as one asked for a session it lacks does.
+echo started >> "$HOME/.agy-starts"
+[ -e "$HOME/.agy-fails" ] && exit 1
+sleep 600

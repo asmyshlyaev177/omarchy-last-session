@@ -4,7 +4,6 @@ rewrite, turned into the command that starts it through its sandbox again."""
 from __future__ import annotations
 
 import configparser
-import json
 import os
 import re
 import shlex
@@ -100,7 +99,7 @@ def is_live_instance_in(instance: str, inode: int) -> bool:
 def read_bwrapinfo(instance: str) -> dict[str, object]:
     try:
         with files.open_regular_file(os.path.join(instance, "bwrapinfo.json")) as f:
-            info: object = json.load(f)
+            info: object = files.parse_json(f.read())
     except (OSError, ValueError):
         return {}
     return cast("dict[str, object]", info) if isinstance(info, dict) else {}

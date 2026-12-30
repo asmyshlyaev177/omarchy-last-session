@@ -174,6 +174,13 @@ TABLES: dict[str, tuple[dict[str, Any], str, Callable[[str], object]]] = {
         "cleanly exited, since Chromium restores no tabs after what it took for a crash.",
         parse_profile_dir,
     ),
+    "restarted-electron": (
+        {},
+        "Opt in by class and absolute executable path. This can drop Landlock restrictions.\n"
+        "Example for T3 Code (uncomment the following line):\n"
+        "com.t3tools.T3Code = /usr/lib/t3code/t3code",
+        parse_program,
+    ),
     "launchers": (
         {"chrome-127.0.0.1__game-vibes-Default": "omarchy-games-vibes-launch"},
         "Apps reopened through a program of their own instead of their window's command line,\n"
@@ -307,14 +314,13 @@ DISABLE_FLAG: str
 LAST_SHUTDOWN_FILE: str
 LAST_RESTORE_FILE: str
 RESTORED_INSTANCE_FILE: str
-KITTY_SESSION_FILE: str
-KITTY_SESSION_GLOB: str
 RESTORE_LOCK_FILE: str
 EXCLUDE_CLASSES: frozenset[str]
 TUI_PROGRAMS: frozenset[str]
 SHELLS: frozenset[str]
 TERMINALS: dict[str, Terminal]
 CHROMIUM_BROWSERS: dict[str, str]
+RESTARTED_ELECTRON: dict[str, str]
 LAUNCHERS: dict[str, str]
 RESTORE_FLAGS: dict[str, str]
 SESSION_KEEPING_CLASSES: frozenset[str]
@@ -329,9 +335,9 @@ MAX_PREEXISTING_WINDOWS: float
 def apply(settings: Settings) -> None:
     """Sets the knobs the other modules read."""
     global STATE_DIR, SESSION_FILE, DISABLE_FLAG, LAST_SHUTDOWN_FILE, LAST_RESTORE_FILE
-    global KITTY_SESSION_FILE, KITTY_SESSION_GLOB, EXCLUDE_CLASSES, TUI_PROGRAMS, SHELLS
+    global EXCLUDE_CLASSES, TUI_PROGRAMS, SHELLS
     global TERMINALS, CHROMIUM_BROWSERS, LAUNCHERS, RESTORE_FLAGS, SESSION_KEEPING_CLASSES
-    global SINGLE_INSTANCE_CLASSES
+    global SINGLE_INSTANCE_CLASSES, RESTARTED_ELECTRON
     global SETTLE_DELAY, SAVE_INTERVAL, SWEEP_TIMEOUT, TITLE_SETTLE, MAX_PREEXISTING_WINDOWS
     global RESTORED_INSTANCE_FILE, RESTORE_LOCK_FILE
     # A relative path is taken from home, so every command resolves it alike whatever its cwd.
@@ -344,14 +350,13 @@ def apply(settings: Settings) -> None:
     # The daemon overwrites session.json soon after the next login; these two do not.
     LAST_SHUTDOWN_FILE = os.path.join(STATE_DIR, "last-shutdown.json")
     LAST_RESTORE_FILE = os.path.join(STATE_DIR, "last-restore.json")
-    KITTY_SESSION_FILE = os.path.join(STATE_DIR, "kitty-{pid}.session")
-    KITTY_SESSION_GLOB = os.path.join(STATE_DIR, "kitty-*.session")
     RESTORE_LOCK_FILE = os.path.join(STATE_DIR, "restore.lock")
     EXCLUDE_CLASSES = BUILTIN_EXCLUDE_CLASSES | frozenset(settings["exclude"])
     TUI_PROGRAMS = frozenset(settings["tui_programs"])
     SHELLS = frozenset(settings["shells"])
     TERMINALS = dict(settings["terminals"])
     CHROMIUM_BROWSERS = dict(settings["chromium-browsers"])
+    RESTARTED_ELECTRON = dict(settings["restarted-electron"])
     LAUNCHERS = dict(settings["launchers"])
     RESTORE_FLAGS = dict.fromkeys(CHROMIUM_BROWSERS, RESTORE_FLAG)
     # Sent SIGTERM at shutdown so they write their windows down.

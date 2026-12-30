@@ -4,19 +4,28 @@ is refused, never followed."""
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import tempfile
-from typing import TextIO
+from typing import Any, TextIO
 
 
-def open_regular_file(path: str) -> TextIO:
+def open_regular_file(path: str, errors: str = "strict") -> TextIO:
     # Without O_NONBLOCK, opening a FIFO would wait for a writer before the check could refuse it.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise OSError(f"{path} is not a regular file")
-    return os.fdopen(fd, encoding="utf-8")
+    return os.fdopen(fd, encoding="utf-8", errors=errors)
+
+
+def parse_json(text: str) -> Any:
+    """json.loads, with ValueError for text nested too deep as well, which another process may write."""
+    try:
+        return json.loads(text)
+    except RecursionError as e:
+        raise ValueError("JSON nested too deep") from e
 
 
 def replace_file(path: str, text: str, mode: int) -> None:

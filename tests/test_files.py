@@ -33,3 +33,9 @@ class ReplaceFile(unittest.TestCase):
         with open(self.path) as f:
             self.assertEqual(f.read(), "{}")
         self.assertEqual(mode_of(self.path), 0o644)
+
+
+class ParseJson(unittest.TestCase):
+    def test_text_nested_too_deep_is_a_value_error(self):
+        with self.assertRaises(ValueError):
+            files.parse_json("[" * 200_000)

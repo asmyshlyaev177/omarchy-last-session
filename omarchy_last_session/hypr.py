@@ -11,7 +11,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Mapping
-from typing import Any, Literal, NamedTuple, TypedDict, Union, overload
+from typing import Any, Literal, NamedTuple, TypedDict, Union, cast, overload
 
 from omarchy_last_session import config, warn
 
@@ -61,8 +61,8 @@ class Monitor(TypedDict, total=False):
 
 # "class" is a keyword, so the functional form. hyprctl writes every key here
 # for every window, so none is optional.
-Client = TypedDict(
-    "Client",
+_ClientKeys = TypedDict(
+    "_ClientKeys",
     {
         "address": str,
         "class": str,
@@ -79,6 +79,11 @@ Client = TypedDict(
         "grouped": list[str],
     },
 )
+
+
+class Client(_ClientKeys, total=False):
+    # Hex, and higher for a window opened later; Hyprland 0.57.2 has it, an older one may not.
+    stableId: str
 
 
 class MonitorPlace(NamedTuple):
@@ -104,6 +109,15 @@ def query(cmd: Literal["activewindow"]) -> Client: ...
 def query(cmd: str) -> Any:
     """One `hyprctl -j` request, decoded."""
     return json.loads(_request("-j", cmd))
+
+
+def read_option(name: str) -> dict[str, object]:
+    """`hyprctl getoption`; empty for one this Hyprland does not have."""
+    try:
+        option: object = json.loads(_request("-j", f"getoption {name}"))
+    except ValueError:
+        return {}
+    return cast("dict[str, object]", option) if isinstance(option, dict) else {}
 
 
 def dispatch(lua: str) -> bool:
