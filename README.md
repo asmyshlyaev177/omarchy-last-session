@@ -123,6 +123,7 @@ Delete that link when you remove the plugin.
 - A late replacement can still be confused with another window of the same app. Windows already grouped when they appear are left alone during pairing.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.
 - Titles and floating geometry changed in the last minute before a crash. A clean shutdown loses neither.
+- A terminal that runs several windows in one process, as ghostty and kitty can, reopens one program in each window. With tabs or splits as well, some programs are left out. kitty with remote control on has neither limit.
 - Same-class windows from one process are told apart by their titles, so two showing the same thing can end up in each other's places. Every pairing is logged.
 
 Restore refuses to run when more than three windows are already open, so enabling the plugin mid-session reopens nothing. It also runs only once per Hyprland session, so a shell restart, such as the one `omarchy update` ends with, reopens nothing either. Running `restore` from a terminal still reopens the session.

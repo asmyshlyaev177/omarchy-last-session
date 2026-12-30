@@ -15,6 +15,8 @@ from collections.abc import Callable, Collection, Iterator
 from omarchy_last_session import hypr
 
 PROC_ROOT = "/proc"
+# Has no directory in /proc, so every reader finds nothing for it.
+NO_PROCESS = 0
 # A process in another mount or user namespace sees other files under the same paths.
 HOST_NAMESPACES = ("mnt", "user")
 # Confinement /proc shows only as a flag, never its policy: a seccomp filter, and no_new_privs,
@@ -74,6 +76,26 @@ def list_children(pid: int) -> list[int]:
         except OSError:
             continue
     return pids
+
+
+def read_stat(pid: int) -> list[str]:
+    """/proc/PID/stat from the state on, since the name before it can hold any character."""
+    try:
+        with open(f"{PROC_ROOT}/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            return f.read().rpartition(")")[2].split()
+    except OSError:
+        return []
+
+
+def list_terminal_sessions(pid: int) -> list[int]:
+    """What each window, tab and split of a terminal started with, the oldest first. Each leads a
+    session on a tty of its own, which a helper process of the terminal does not."""
+    found: list[tuple[int, int]] = []
+    for child in list_children(pid):
+        stat = read_stat(child)
+        if len(stat) > 19 and stat[3] == str(child) and stat[4] != "0":
+            found.append((int(stat[19]), child))
+    return [child for _, child in sorted(found)]
 
 
 def terminate(find_targets: Callable[[], set[int]], timeout: float) -> set[int]:
@@ -162,7 +184,9 @@ def iter_descendants(pid: int, max_depth: int = 5) -> Iterator[int]:
 
 
 def find_descendant(pid: int, names: Collection[str], max_depth: int = 5) -> int | None:
-    """The nearest host process under pid whose comm is in names."""
+    """The nearest host process at or under pid whose comm is in names."""
+    if read_comm(pid) in names and is_host_process(pid):
+        return pid
     return next((child for child in iter_descendants(pid, max_depth) if read_comm(child) in names), None)
 
 

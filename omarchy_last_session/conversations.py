@@ -163,8 +163,7 @@ def iter_processes(comm: str) -> Iterator[int]:
 def process_start(pid: int) -> float | None:
     """When pid started, in seconds since the epoch."""
     try:
-        with open(f"{proc.PROC_ROOT}/{pid}/stat") as f:
-            ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        ticks = int(proc.read_stat(pid)[19])
         with open(f"{proc.PROC_ROOT}/stat") as f:
             boot = next(int(line.split()[1]) for line in f if line.startswith("btime "))
     except (OSError, ValueError, IndexError, StopIteration):

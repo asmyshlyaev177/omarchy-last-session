@@ -61,8 +61,8 @@ class Monitor(TypedDict, total=False):
 
 # "class" is a keyword, so the functional form. hyprctl writes every key here
 # for every window, so none is optional.
-Client = TypedDict(
-    "Client",
+_ClientKeys = TypedDict(
+    "_ClientKeys",
     {
         "address": str,
         "class": str,
@@ -79,6 +79,11 @@ Client = TypedDict(
         "grouped": list[str],
     },
 )
+
+
+class Client(_ClientKeys, total=False):
+    # Hex, and higher for a window opened later; Hyprland 0.57.2 has it, an older one may not.
+    stableId: str
 
 
 class MonitorPlace(NamedTuple):

@@ -39,8 +39,11 @@ def find_launcher(cls: str) -> str | None:
     return shutil.which(program) if program else None
 
 
-def build_relaunch_command(client: hypr.Client, session_file: str | None = None) -> str | None:
-    """The shell command that recreates this window's process, or None."""
+def build_relaunch_command(
+    client: hypr.Client, session_file: str | None = None, window_root: int | None = None
+) -> str | None:
+    """The shell command that recreates this window's process, or None. window_root is what this
+    one window runs, when its process has others (find_window_roots)."""
     pid, cls = client["pid"], client.get("class", "")
     # A sandboxed process writes its own command line and picks its own class:
     # replayed on the host, either would run code outside the sandbox.
@@ -52,7 +55,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     if session_file:
         return shlex.join([config.TERMINALS[config.KITTY_CLASS][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
-        return build_terminal_command(pid, cls)
+        return build_terminal_command(pid if window_root is None else window_root, cls)
     argv = drop_per_run_args(unflatten_argv(read_relaunch_argv(pid)))
     match = match_web_app(cls)
     app_class = profiles.resolve(cls, match, argv, pid)[0] if match else cls
@@ -132,6 +135,29 @@ def get_web_app_name(url: str) -> str:
         return f"{parts.hostname or ''}_{parts.path}".replace("/", "_")
     except ValueError:
         return ""
+
+
+def find_window_roots(clients: list[hypr.Client]) -> dict[str, int]:
+    """address -> what that window runs, for each window of a terminal process that has several.
+    Searched whole, the process gave each of them the same program, and one conversation came back
+    in all. Windows and what they run are matched in the order they were opened, so with more tabs
+    or splits than windows some are left out, but none comes back twice."""
+    windows: dict[int, list[hypr.Client]] = {}
+    for client in clients:
+        if client["class"] in config.TERMINALS:
+            windows.setdefault(client["pid"], []).append(client)
+    roots: dict[str, int] = {}
+    for pid, shared in windows.items():
+        if len(shared) < 2:
+            continue
+        opened = sorted(shared, key=lambda client: int(client.get("stableId", "0"), 16))
+        # A sandboxed one keeps its place in the order, and nothing in it is replayed.
+        sessions = [
+            s if proc.is_host_process(s) else proc.NO_PROCESS for s in proc.list_terminal_sessions(pid)
+        ]
+        sessions += [proc.NO_PROCESS] * (len(opened) - len(sessions))
+        roots.update(zip((client["address"] for client in opened), sessions))
+    return roots
 
 
 def build_terminal_command(pid: int, cls: str) -> str:

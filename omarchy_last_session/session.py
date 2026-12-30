@@ -138,6 +138,7 @@ def snapshot_windows() -> list[SavedWindow]:
         )
         for pid, text in sessions.items()
     }
+    roots = relaunch.find_window_roots(clients)
     windows: list[SavedWindow] = []
     launched: set[int] = set()
     unsaved: set[str] = set()
@@ -149,7 +150,7 @@ def snapshot_windows() -> list[SavedWindow]:
         session_file = paths.get(pid)
         restarted = False
         try:
-            cmd = build_saved_command(client, session_file)
+            cmd = build_saved_command(client, session_file, roots.get(client.get("address", "")))
             if not cmd and client["class"] in config.RESTARTED_ELECTRON:
                 cmd = relaunch.restarted_electron(pid, client["class"])
                 restarted = bool(cmd)
@@ -196,8 +197,10 @@ def snapshot_windows() -> list[SavedWindow]:
     return windows
 
 
-def build_saved_command(client: hypr.Client, session_file: str | None) -> str | None:
-    cmd = relaunch.build_relaunch_command(client, session_file)
+def build_saved_command(
+    client: hypr.Client, session_file: str | None, window_root: int | None = None
+) -> str | None:
+    cmd = relaunch.build_relaunch_command(client, session_file, window_root)
     if not cmd or not proc.is_host_process(client["pid"]):
         return cmd
     return chromium.name_profile(client["class"], cmd, client["pid"])
