@@ -288,15 +288,13 @@ def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
     for current in iter_without_tools(pid):
         argv = proc.read_cmdline(current) or []
         recognized = name_agent(argv)
-        if recognized and (is_one_shot(recognized, argv) or not same_account(recognized, current)):
+        if recognized and is_one_shot(recognized, argv):
             return None
         for agent, finder in conversations.LIVE_FINDERS.items():
             if nearest and agent != nearest[1][0]:
                 continue
             session = finder(current)
             if session:
-                if not same_account(agent, current):
-                    return None
                 found = nearest[0] if nearest else current
                 return found, [agent, *build_session_arguments(agent, session)]
         name = name_interactive_agent(argv) if nearest is None else None
@@ -310,15 +308,17 @@ def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
     return nearest
 
 
-def same_account(agent: str, pid: int) -> bool:
-    """A command-local account directory will not be in the login environment."""
+def pin_account(agent: str, pid: int) -> list[str]:
+    """What gives the agent the account directory pid has, where a login would give it another:
+    the conversation is in there. Omarchy sets it for `claude` and `codex` typed at a prompt."""
     if agent not in ACCOUNT_DIRS:
-        return True
+        return []
     variable, default = ACCOUNT_DIRS[agent]
     home = proc.read_environ(pid).get(variable)
-    return not home or os.path.normpath(home) == os.path.normpath(
-        os.environ.get(variable) or os.path.expanduser(default)
-    )
+    at_login = os.environ.get(variable) or os.path.expanduser(default)
+    if not home or os.path.normpath(home) == os.path.normpath(at_login):
+        return []
+    return ["env", f"{variable}={home}"]
 
 
 def is_one_shot(agent: str, argv: list[str]) -> bool:

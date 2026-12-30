@@ -231,8 +231,9 @@ def build_program_argv(window: Pane) -> list[str]:
 def build_agent_argv(pid: int | None) -> list[str]:
     if pid is None or not proc.is_host_process(pid):
         return []
-    agent = agents.find_in_terminal(pid)
-    if agent is None or not relaunch.is_runnable(agent[1][0]):
+    agent = relaunch.find_agent(pid)
+    # An account directory is a path, which can hold a line break.
+    if agent is None or not all(is_one_line(arg) for arg in agent[1]):
         return []
     return relaunch.add_prompt(pid, *agent)
 

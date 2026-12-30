@@ -141,13 +141,22 @@ def build_terminal_command(pid: int, cls: str) -> str:
     tui_argv = read_tui_argv(tui) if tui is not None else []
     if tui is not None and tui_argv and not agents.name_agent(tui_argv):
         return build_program_command(pid, cls, tui, tui_argv)
-    agent = agents.find_in_terminal(pid)
-    if agent is not None and is_runnable(agent[1][0]):
+    agent = find_agent(pid)
+    if agent is not None:
         return build_program_command(pid, cls, *agent)
     shell = proc.find_descendant(pid, config.SHELLS)
     cwd = (proc.read_cwd(shell) if shell else None) or proc.read_cwd(pid) or HOME
     binary, cwd_flag, _ = config.TERMINALS[cls]
     return shlex.join(build_terminal_argv(binary, cwd_flag, cwd))
+
+
+def find_agent(top_pid: int) -> tuple[int, list[str]] | None:
+    """The pid of the agent at or under top_pid, and what reopens its conversation in its account."""
+    agent = agents.find_in_terminal(top_pid)
+    if agent is None or not is_runnable(agent[1][0]):
+        return None
+    pid, command = agent
+    return pid, agents.pin_account(command[0], pid) + command
 
 
 def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
