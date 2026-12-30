@@ -51,7 +51,7 @@ class SavedWindow(_SavedWindowKeys, total=False):
 
 # The checks of what may be replayed (relaunch, proc.is_host_process) the saver applied. Raised
 # whenever they tighten, since a command saved under weaker ones may come from a sandboxed window.
-REPLAY_CHECKS = 6
+REPLAY_CHECKS = 7
 
 
 class Snapshot(TypedDict, total=False):

@@ -128,7 +128,8 @@ Delete that link when you remove the plugin.
 - For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - Electron apps that restart themselves can be omitted. [Enable individual apps](#restarted-electron-apps) only if you trust them.
-- A Chromium-based browser reopens the profile that was open. With several open, only the one used last comes back. A web app keeps its original profile flag when the directory cannot be determined.
+- A Chromium-based browser reopens the profile that was open. With several open, only one comes back: the one you started the browser with, while it is still open, else the one used last. Its tabs come from the browser's own session, so a page given on its command line isn't opened again, and a private or guest window comes back empty.
+- A web app whose profile can't be determined isn't reopened, since it would open under another account.
 - Windows without a replayable launcher are logged at save time. An app that takes more than thirty seconds to show a window. It is left unplaced and named in the log.
 - A late replacement can still be confused with another window of the same app. Windows already grouped when they appear are left alone during pairing.
 - One window from an app that serves every window from one process and reopens none of them itself, such as LibreOffice or GIMP.

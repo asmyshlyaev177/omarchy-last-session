@@ -58,7 +58,9 @@ def build_relaunch_command(
         return build_terminal_command(pid if window_root is None else window_root, cls)
     argv = drop_per_run_args(unflatten_argv(read_relaunch_argv(pid)))
     match = match_web_app(cls)
-    app_class = profiles.resolve(cls, match, argv, pid)[0] if match else cls
+    app_class, profile = profiles.resolve(cls, match, argv, pid) if match else (cls, None)
+    if match and not profiles.is_launch_profile(profile, argv, pid):
+        argv = list(map(drop_query, argv))
     argv = fit_launch_flags(argv, app_class)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
@@ -109,14 +111,19 @@ def is_appimage_file(path: str) -> bool:
 
 def fit_launch_flags(argv: list[str], cls: str) -> list[str]:
     """A Chromium browser is one process for all its windows, and its command
-    line is that of the launch that started it: a web app's flag, or the hidden
-    start's. Every window drops them, and a web app window gets its own flag
-    back from its class."""
+    line is that of the launch that started it: a web app's flag, the hidden
+    start's, or a page. Every window drops them, and a web app window gets its
+    own flag back from its class. The restored session has the page, which
+    would open once more at each login, in whatever profile is opened then."""
     own = find_own_app_flag(cls, argv)
     if own is None and cls not in config.CHROMIUM_BROWSERS:
         return argv
-    kept = [arg for arg in argv if not arg.startswith(APP_FLAG_PREFIXES) and arg not in HIDDEN_START_FLAGS]
-    return kept + [own] if own else kept
+    flags = profiles.read_flags(argv)
+    kept = [arg for arg in flags if not arg.startswith(APP_FLAG_PREFIXES) and arg not in HIDDEN_START_FLAGS]
+    if own is None and any(arg.startswith(APP_FLAG_PREFIXES) for arg in flags):
+        # The web app's profile, and not the browser window's.
+        kept = [arg for arg in kept if not profiles.SELECTS_PROFILE.match(arg)]
+    return argv[:1] + kept + ([own] if own else [])
 
 
 def find_own_app_flag(cls: str, argv: list[str]) -> str | None:
@@ -140,6 +147,11 @@ def find_web_app_url(cls: str, argv: list[str]) -> str | None:
             return arg[len(APP_FLAG) :]
     host, _, path = match["name"].partition("__")
     return f"https://{host}/{path.replace('_', '/')}"
+
+
+def drop_query(arg: str) -> str:
+    """A web app's flag without what its address can say of the account it was opened for."""
+    return re.split("[?#]", arg)[0] if arg.startswith(APP_FLAG) else arg
 
 
 def match_web_app(cls: str) -> re.Match[str] | None:
@@ -250,7 +262,7 @@ def unflatten_argv(argv: list[str]) -> list[str]:
         tokens = shlex.split(argv[0])
     except ValueError:
         return argv
-    return tokens if tokens and is_runnable(tokens[0]) else argv
+    return profiles.rejoin_values(tokens) if tokens and is_runnable(tokens[0]) else argv
 
 
 def is_runnable(path: str) -> bool:

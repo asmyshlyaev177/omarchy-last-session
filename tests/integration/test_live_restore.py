@@ -127,6 +127,30 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass  # one line per request would bury the test's own output
 
 
+# The language each account's profile is set to. Chromium names it in every request, from the first
+# one on, where a login's cookie was lost when the browser quit soon after.
+ACCOUNTS = {"work": "fr", "home": "de"}
+
+
+class AccountSite(QuietHandler):
+    """Titles each page with the account of the profile it was opened in. The server's `visits` has
+    each page and account."""
+
+    def do_GET(self):
+        page, language = self.path[1:], self.headers.get("Accept-Language", "")
+        if page == "favicon.ico":
+            self.send_error(404)
+            return
+        account = next((name for name, tag in ACCOUNTS.items() if language.startswith(tag)), "nobody")
+        self.server.visits.append((page, account))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        # A restored tab would be shown from the profile's cache, and not be a visit.
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(f"<title>{page} of {account}</title>".encode())
+
+
 def wait_for(probe, what, timeout=20, log=lambda: ""):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -510,6 +534,11 @@ def windows_by_page(session):
     return sorted((w["title"], app_name(w["class"]), w["workspace"]["id"]) for w in session["windows"])
 
 
+def list_open_files(pid):
+    links = glob.glob(f"/proc/{pid}/fd/*")
+    return [os.path.realpath(link) for link in links]
+
+
 def is_running(pid):
     """A zombie has exited, whatever /proc still shows for it."""
     try:
@@ -733,10 +762,10 @@ class LiveRestore(unittest.TestCase):
         with open(path, "w") as f:
             f.write("\n".join(CHROMIUM_FLAGS.split() + ["--proxy-server=127.0.0.1:9"]) + "\n")
 
-    def has_chromium_saved(self, pages):
+    def has_chromium_saved(self, pages, profile="Default"):
         """Whether Chromium wrote what its next launch reads: Preferences, without which it takes the
         profile for a new one and restores nothing, and a session file holding every page's URL."""
-        profile = os.path.join(self.comp.home, ".config", "chromium", "Default")
+        profile = os.path.join(self.comp.home, ".config", "chromium", profile)
         sessions = glob.glob(os.path.join(profile, "Sessions", "Session_*"))
         if not sessions or not os.path.exists(os.path.join(profile, "Preferences")):
             return False
@@ -773,14 +802,14 @@ class LiveRestore(unittest.TestCase):
 
         wait_for(lambda: set(pages) <= shown(), f"the windows to show {sorted(pages)}")
 
-    def restore_after_reboot(self, state, pages):
-        """Logs out once Chromium has written `pages` to its session file, then logs back
+    def restore_after_reboot(self, state, pages, profile="Default"):
+        """Logs out once Chromium has written `pages` to that profile's session file, then logs back
         in and restores from `state`."""
         c = self.comp
         pids = {w["pid"] for w in c.clients()}
         # Chromium writes its session file 2.5 s after a change, and later on a busy machine:
         # a fixed 3 s wait lost both pages once in a full run of the suite.
-        wait_for(lambda: self.has_chromium_saved(pages), "Chromium to write its profile")
+        wait_for(lambda: self.has_chromium_saved(pages, profile), "Chromium to write its profile")
         c.shutdown()
         wait_for(lambda: not any(is_running(pid) for pid in pids), "every app to exit with its compositor")
         c.boot(MONITORS)
@@ -801,6 +830,55 @@ class LiveRestore(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def serve_accounts(self):
+        """Starts the desktop and a site with an account for each of the browser's two profiles. Returns
+        the site's address and its visits. Local State is that of a run before, which used Default last,
+        as Chromium leaves it for the first seconds of the next one."""
+        c = self.comp
+        c.boot(MONITORS)
+        self.write_chromium_flags()
+        user_data = os.path.join(c.home, ".config", "chromium")
+        self.write_profile(os.path.join(user_data, "Default"), "home")
+        self.write_profile(os.path.join(user_data, "Profile 2"), "work")
+        with open(os.path.join(user_data, "Local State"), "w") as f:
+            json.dump({"profile": {"last_used": "Default", "last_active_profiles": ["Default"]}}, f)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AccountSite)
+        server.visits = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}", server.visits
+
+    def write_profile(self, directory, account):
+        os.makedirs(directory)
+        language = ACCOUNTS[account]
+        with open(os.path.join(directory, "Preferences"), "w") as f:
+            json.dump({"intl": {"accept_languages": language, "selected_languages": language}}, f)
+
+    def open_as(self, profile, page):
+        return self.comp.open_window(f"{CHROMIUM} '--profile-directory={profile}' --new-window {page}")
+
+    def wait_for_last_profile(self, name):
+        """Until Chromium has written down that two profiles have windows, and that this was used last."""
+        path = os.path.join(self.comp.home, ".config", "chromium", "Local State")
+
+        def is_written():
+            with open(path) as f:
+                state = json.load(f)["profile"]
+            return state["last_used"] == name and len(state["last_active_profiles"]) == 2
+
+        wait_for(is_written, f"Chromium to write down that {name} was used last")
+
+    def wait_for_titles(self, *titles):
+        """Until the windows are those with these pages, and no other."""
+
+        def shown():
+            return sorted(w["title"].removesuffix(" - Chromium") for w in self.comp.clients())
+
+        wait_for(
+            lambda: shown() == sorted(titles), f"windows with {titles}", log=lambda: f"there are {shown()}"
+        )
 
     def assert_web_app_comes_back_beside_its_browser(self, app_command, app_title, app_flag):
         """The web app is opened first, so it starts the browser, then a browser window beside it
@@ -1433,6 +1511,102 @@ class LiveRestore(unittest.TestCase):
         self.write_chromium_flags()
         app_command = self.comp.install_web_app(self.serve(INSTALLABLE_APP) + "/chat.html")
         self.assert_web_app_comes_back_beside_its_browser(app_command, "WhatsApp Web", "--app-id=")
+
+    def test_a_browser_comes_back_in_the_profile_and_with_the_page_it_was_started_with(self):
+        """The page of the command line opened under another account: the profile was taken from Local
+        State, which names that of the run before for some seconds (marketplace review of 58b6542). The
+        session has the page as well, so launched with it, each login added one more tab."""
+        site, visits = self.serve_accounts()
+        self.open_as("Profile 2", f"{site}/mail")
+        self.wait_for_titles("mail of work")
+        self.snapshot("save", "state")
+        for state, state_after in (("state", "state-1"), ("state-1", "state-2")):
+            with self.subTest(state):
+                visits.clear()
+                self.restore_after_reboot(state, ("/mail",), "Profile 2")
+                self.wait_for_titles("mail of work")
+                self.assertEqual(visits, [("mail", "work")])
+                self.snapshot("save", state_after)
+
+    def test_with_two_profiles_open_no_page_moves_to_the_other_account(self):
+        site, visits = self.serve_accounts()
+        c = self.comp
+        self.open_as("Profile 2", f"{site}/mail")
+        self.open_as("Default", f"{site}/feed")
+        self.wait_for_titles("mail of work", "feed of home")
+        self.wait_for_last_profile("Default")
+        self.snapshot("save", "state")
+        c.shutdown()
+        c.boot(MONITORS)
+        visits.clear()
+        # Chromium restores the session of one profile only, so the sweep waits for the other's window.
+        c.run_script("restore", os.path.join(self.work, "state"), "sweep_timeout = 6\n")
+        self.wait_for_titles("mail of work")
+        self.assertEqual(visits, [("mail", "work")])
+
+    def test_the_profile_restore_chose_gives_way_to_the_one_the_user_changed_to(self):
+        """Restore's own launch names a profile, which the next save took for the user's choice."""
+        site, visits = self.serve_accounts()
+        c = self.comp
+        c.open_window(f"{CHROMIUM} {site}/feed")
+        self.wait_for_titles("feed of home")
+        self.snapshot("save", "state")
+        self.restore_after_reboot("state", ("/feed",))
+        self.wait_for_titles("feed of home")
+        self.open_as("Profile 2", f"{site}/mail")
+        self.wait_for_titles("feed of home", "mail of work")
+        self.wait_for_last_profile("Profile 2")
+        self.snapshot("save", "state-1")
+        wait_for(lambda: self.has_chromium_saved(("/mail",), "Profile 2"), "Chromium to write its profile")
+        c.shutdown()
+        c.boot(MONITORS)
+        visits.clear()
+        c.run_script("restore", os.path.join(self.work, "state-1"), "sweep_timeout = 6\n")
+        self.wait_for_titles("mail of work")
+        self.assertEqual(visits, [("mail", "work")])
+
+    def test_a_browser_comes_back_in_the_profile_that_is_left_open(self):
+        """Its command line still names the profile and the page of its first window, closed since."""
+        site, visits = self.serve_accounts()
+        c = self.comp
+        first = self.open_as("Profile 2", f"{site}/mail")
+        self.wait_for_titles("mail of work")
+        self.open_as("Default", f"{site}/feed")
+        c.dispatch(f"hl.dsp.window.close({{ window = {address(first)} }})")
+        self.wait_for_titles("feed of home")
+        # Chromium unloads a profile once its last window has closed.
+        history = os.path.join(c.home, ".config", "chromium", "Profile 2", "History")
+        wait_for(lambda: history not in list_open_files(first["pid"]), "Chromium to unload the first profile")
+        self.snapshot("save", "state")
+        visits.clear()
+        self.restore_after_reboot("state", ("/feed",))
+        self.wait_for_titles("feed of home")
+        self.assertEqual(visits, [("feed", "home")])
+
+    def test_a_web_app_and_its_browser_come_back_in_a_profile_each(self):
+        """The web app started the browser, so its profile is on the command line of both windows."""
+        site, visits = self.serve_accounts()
+        self.comp.open_window(f"{CHROMIUM} '--profile-directory=Profile 2' --app={site}/chat")
+        self.open_as("Default", f"{site}/feed")
+        self.wait_for_titles("chat of work", "feed of home")
+        self.snapshot("save", "state")
+        visits.clear()
+        self.restore_after_reboot("state", ("/feed",))
+        self.wait_for_titles("chat of work", "feed of home")
+        self.assertEqual(sorted(visits), [("chat", "work"), ("feed", "home")])
+
+    def test_a_browser_told_its_directory_by_a_variable_comes_back_in_it(self):
+        """The next login does not have the variable, and the default directory has another account."""
+        site, visits = self.serve_accounts()
+        c = self.comp
+        self.write_profile(os.path.join(c.home, "other browser", "Default"), "work")
+        c.open_window(f"env 'CHROME_USER_DATA_DIR={c.home}/other browser' {CHROMIUM} {site}/mail")
+        self.wait_for_titles("mail of work")
+        self.snapshot("save", "state")
+        visits.clear()
+        self.restore_after_reboot("state", ("/mail",), "../../other browser/Default")
+        self.wait_for_titles("mail of work")
+        self.assertEqual(visits, [("mail", "work")])
 
     def test_an_editor_is_launched_once_for_all_of_its_windows(self):
         """One process serves every window of the editor and it reopens them

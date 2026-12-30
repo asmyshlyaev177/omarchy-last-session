@@ -30,21 +30,6 @@ def get_only(sessions: Collection[str]) -> str | None:
     return next(iter(sessions), None)
 
 
-def fd_targets(pid: int) -> list[str]:
-    directory = f"{proc.PROC_ROOT}/{pid}/fd"
-    try:
-        names = os.listdir(directory)
-    except OSError:
-        return []
-    targets: list[str] = []
-    for name in names:
-        try:
-            targets.append(os.readlink(f"{directory}/{name}"))
-        except OSError:
-            continue
-    return targets
-
-
 def agent_home(pid: int, variable: str, name: str) -> str:
     """Where variable says, or the directory of that name in the home the agent has."""
     environ = proc.read_environ(pid)
@@ -74,20 +59,20 @@ def claude_session(pid: int) -> str | None:
 
 def agy_session(pid: int) -> str | None:
     """Antigravity keeps a presence lock open for the conversation on screen."""
-    return get_only({m[1] for m in map(AGY_PRESENCE.search, fd_targets(pid)) if m})
+    return get_only({m[1] for m in map(AGY_PRESENCE.search, proc.list_open_files(pid)) if m})
 
 
 def grok_session(pid: int) -> str | None:
     """Grok keeps the event log of the open session open under its home."""
     home = agent_home(pid, "GROK_HOME", ".grok").rstrip("/") + "/"
-    matches = map(GROK_EVENTS.search, fd_targets(pid))
+    matches = map(GROK_EVENTS.search, proc.list_open_files(pid))
     return get_only({m[1] for m in matches if m and m.string.startswith(home)})
 
 
 def copilot_session(pid: int) -> str | None:
     """Copilot holds session-state/<id>/inuse.<pid>.hold while the session is open. It has no events
     before the first message, and then `--resume` does not find it."""
-    matches = [m for m in map(COPILOT_HOLD.search, fd_targets(pid)) if m and int(m[2]) == pid]
+    matches = [m for m in map(COPILOT_HOLD.search, proc.list_open_files(pid)) if m and int(m[2]) == pid]
     session = get_only({m[1] for m in matches})
     if session is None or session == SEVERAL:
         return session
@@ -206,7 +191,7 @@ def find_codex_threads(pid: int, home: str) -> tuple[set[str], dict[str, str]]:
     """The threads a Codex process has locked, and the rollout files it has open, by thread."""
     locks: set[str] = set()
     rollouts: dict[str, str] = {}
-    for target in fd_targets(pid):
+    for target in proc.list_open_files(pid):
         if os.path.basename(os.path.dirname(target)) == "thread-writer-locks":
             lock = CODEX_THREAD.fullmatch(os.path.basename(target))
             if lock:

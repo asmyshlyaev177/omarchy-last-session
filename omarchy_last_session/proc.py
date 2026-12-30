@@ -59,6 +59,21 @@ def read_cwd(pid: int) -> str | None:
         return None
 
 
+def list_open_files(pid: int) -> list[str]:
+    directory = f"{PROC_ROOT}/{pid}/fd"
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    targets: list[str] = []
+    for name in names:
+        try:
+            targets.append(os.readlink(f"{directory}/{name}"))
+        except OSError:
+            continue
+    return targets
+
+
 def read_environ(pid: int) -> dict[str, str]:
     """Environment a process was started with; empty for one that is gone. Of a name that is there
     twice the first counts, as for getenv."""

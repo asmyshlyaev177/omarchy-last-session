@@ -28,9 +28,8 @@ def mark_clean_exit(cls: str, cmd: str) -> int:
     user_data_dir = find_user_data_dir(cls, cmd)
     if user_data_dir is None:
         return 0
-    return sum(
-        set_exit_type_normal(path) for path in glob.glob(os.path.join(user_data_dir, "*", "Preferences"))
-    )
+    paths = glob.glob(os.path.join(glob.escape(user_data_dir), "*", "Preferences"))
+    return sum(map(set_exit_type_normal, paths))
 
 
 def find_user_data_dir(cls: str, cmd: str) -> str | None:
@@ -38,23 +37,67 @@ def find_user_data_dir(cls: str, cmd: str) -> str | None:
     return get_user_data_dir(cls, split_command(cmd))
 
 
-def name_profile(cls: str, cmd: str, pid: int) -> str:
+def name_profile(cls: str, cmd: str, pid: int) -> str | None:
     """The command with the profile the window belongs to. Without it a browser of several profiles
-    can open its profile picker: no tabs come back, and the picker takes the window's place."""
+    can open its profile picker: no tabs come back, and the picker takes the window's place. None for
+    a web app whose profile cannot be told, since its page would open under another account."""
     argv = split_command(cmd)
     web_app = relaunch.match_web_app(cls)
-    if web_app:
-        _, profile = profiles.resolve(cls, web_app, argv, pid)
-    else:
-        profile = find_open_profile(get_user_data_dir(cls, argv)) if cls in config.CHROMIUM_BROWSERS else None
-    if not argv or profile is None:
+    if not argv or not (web_app or cls in config.CHROMIUM_BROWSERS):
         return cmd
-    return shlex.join([arg for arg in argv if not arg.startswith(PROFILE_FLAG)] + [PROFILE_FLAG + profile])
+    named = name_user_data_dir(cls, argv, pid)
+    if web_app:
+        profile = profiles.resolve(cls, web_app, named, pid)[1]
+        if profile is None:
+            return None
+        flags = [PROFILE_FLAG + profile]
+    else:
+        flags = find_profile_flags(cls, named, pid)
+    if flags:
+        named = [arg for arg in named if not profiles.SELECTS_PROFILE.match(arg)] + flags
+    # Unchanged, it keeps what quotes a desktop entry has.
+    return cmd if named == argv else shlex.join(named)
+
+
+def name_user_data_dir(cls: str, argv: list[str], pid: int) -> list[str]:
+    """argv with the directory the browser uses, when a variable that the next login may not have told
+    it."""
+    has_variable = profiles.USER_DATA_DIR_VARIABLE in proc.read_environ(pid)
+    usual = profiles.list_user_data_dirs(argv, cls)
+    used = profiles.read_loaded(pid, usual).user_data_dir
+    if used is None or (used in usual and not has_variable):
+        return argv
+    return [arg for arg in argv if not arg.startswith(USER_DATA_DIR_FLAG)] + [USER_DATA_DIR_FLAG + used]
+
+
+def find_profile_flags(cls: str, argv: list[str], pid: int) -> list[str]:
+    """What opens the profile of a browser window, or nothing when argv is to stay. Nothing outside the
+    browser tells whose a window is unless only one profile is loaded, and Local State can be that of the
+    run before. So what the user selected is kept while it is loaded, or the page they opened there came
+    up under another account (marketplace review of 58b6542)."""
+    loaded = profiles.read_loaded(pid, profiles.list_user_data_dirs(argv, cls))
+    selected = profiles.find_selection(argv)
+    is_open = selected in {profiles.get_flag(name) for name in loaded.names}
+    is_unknown = not loaded.names or (selected or "").startswith(profiles.EMAIL_FLAG)
+    if selected and (is_open or is_unknown) and len(loaded.names) != 1:
+        return []
+    profile = find_only(loaded.names) or find_only(loaded.windowed)
+    if profile is None:
+        last = find_open_profile(get_user_data_dir(cls, argv))
+        profile = last if not loaded.names or last in loaded.names else None
+    if profile is None:
+        return []
+    flag = profiles.get_flag(profile)
+    return [flag] if flag == selected else [flag, profiles.CHOSEN_HERE]
+
+
+def find_only(names: set[str]) -> str | None:
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def find_open_profile(user_data_dir: str | None) -> str | None:
-    """The profile with windows open, from the browser's Local State. With several open, the one
-    used last: nothing outside the browser tells whose a window is."""
+    """The profile with windows open, from the browser's Local State, which it writes some seconds
+    late. With several open, the one used last."""
     if user_data_dir is None:
         return None
     try:

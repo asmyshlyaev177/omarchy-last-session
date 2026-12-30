@@ -27,6 +27,26 @@ class UnflattenArgv(unittest.TestCase):
         self.assertEqual(argv[0], "/opt/brave-bin/brave")
         self.assertIn("--ozone-platform=wayland", argv)
 
+    def test_a_directory_with_a_space_stays_in_one_piece(self):
+        """Brave writes this one string once it has restarted itself, with the quotes lost: its profile
+        was read as `Profile`, and `2` as a page."""
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(config, "CONFIG_HOME", home):
+            default = os.path.join(home, config.CHROMIUM_BROWSERS["brave-browser"])
+            other = os.path.join(home, "my browser")
+            for path in (default, other):
+                os.makedirs(os.path.join(path, "Profile 2"))
+            os.makedirs(os.path.join(default, "Work"))
+            for flags in (
+                ["--profile-directory=Profile 2", "--restart"],
+                ["--profile-directory=Profile 2", "https://example.org/"],
+                ["--profile-directory=Work", "2", "https://example.org/"],
+                ["--profile-directory=Profile 2", f"--user-data-dir={other}"],
+                [f"--user-data-dir={other}", "--profile-directory=Profile 2", "--x=a", "b"],
+            ):
+                with self.subTest(flags), pretend_runnable():
+                    argv = ["/opt/brave-bin/brave", *flags]
+                    self.assertEqual(relaunch.unflatten_argv([" ".join(argv)]), argv)
+
     def test_leaves_normal_argv_alone(self):
         argv = ["/usr/bin/nautilus", "--new-window"]
         self.assertEqual(relaunch.unflatten_argv(argv), argv)
@@ -643,6 +663,31 @@ class HiddenBrowser(unittest.TestCase):
     def test_a_web_app_of_a_browser_started_hidden_opens_its_own_window(self):
         cmd = self.relaunch("brave-hnpfjngllnobngcgfapefoaidbinmjnm-Default", [self.BRAVE, *self.HIDDEN])
         self.assertEqual(cmd, f"{self.BRAVE} --app-id=hnpfjngllnobngcgfapefoaidbinmjnm")
+
+    def test_the_page_a_browser_was_started_with_is_not_opened_again(self):
+        """The restored session has it. Each login added one more, in whatever profile was opened."""
+        page, profile = "https://mail.example.org/?token=1", "--profile-directory=Work"
+        for argv, kept in (
+            ([profile, page], [profile]),
+            (["--new-window", page, "file:///a", "-"], ["--new-window"]),
+            ([profile, "--", "--not-a-flag", page], [profile]),
+            # Chromium takes one dash as well.
+            (["-profile-directory=Work", page], [profile]),
+            (["-app=" + page, "-no-startup-window"], []),
+        ):
+            with self.subTest(argv):
+                self.assertEqual(
+                    relaunch.fit_launch_flags(["brave", *argv], "brave-browser"), ["brave", *kept]
+                )
+                app = relaunch.fit_launch_flags(["brave", *argv], "brave-chat.example.org__-Default")
+                self.assertEqual(app[-1], "--app=https://chat.example.org/")
+                self.assertNotIn(page, app)
+
+    def test_a_web_apps_profile_is_not_the_browsers(self):
+        """The entry that the Install button writes has both flags."""
+        for app in ("--app-id=" + "a" * 32, "--app=https://example.org/"):
+            argv = ["brave", "--profile-directory=Work", app, "--x"]
+            self.assertEqual(relaunch.fit_launch_flags(argv, "brave-browser"), ["brave", "--x"])
 
     def test_an_app_that_is_not_a_browser_keeps_its_flags(self):
         self.assertEqual(

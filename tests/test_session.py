@@ -132,7 +132,8 @@ class Save(StateDirCase):
         ]
         with pretend_runnable(), mock.patch.object(chromium, "find_open_profile", return_value="Profile 1"):
             self.save_with(three, cmdline=(chrome,))
-        browser = f"{chrome} --restore-last-session '--profile-directory=Profile 1'"
+        chosen = "'--profile-directory=Profile 1' --omarchy-last-session-profile"
+        browser = f"{chrome} --restore-last-session {chosen}"
         app = f"{chrome} --app=https://web.whatsapp.com/ --profile-directory=Default"
         self.assertEqual(
             [(w["class"], w["spawn"], w["cmd"]) for w in self.read_session()],
