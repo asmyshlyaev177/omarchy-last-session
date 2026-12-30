@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import agents, conversations, relaunch
+from omarchy_last_session import agent_options, agents, conversations, relaunch
 
 
 class AgentResume(unittest.TestCase):
@@ -61,18 +61,9 @@ class AgentResume(unittest.TestCase):
         self.assertEqual(shlex.split(restored)[-2:], ["resume", "specific-id"])
 
     def test_omarchy_preserves_explicit_session_and_removes_startup_prompt(self):
-        command = self.terminal("opencode", "--auto", "--session", "session-id", "--prompt", "initial")
-        self.assertEqual(
-            shlex.split(agents.resume_command(command))[-6:],
-            [
-                "omarchy-agent",
-                "--inline",
-                "--agent",
-                "opencode",
-                "--session",
-                "session-id",
-            ],
-        )
+        kept = ("opencode", "--auto", "--session", "session-id")
+        command = self.terminal(*kept, "--prompt", "initial")
+        self.assertEqual(agents.resume_command(command), self.terminal(*kept))
 
     def test_grok_without_a_known_session_keeps_original_command(self):
         command = self.terminal("grok")
@@ -98,7 +89,60 @@ class AgentResume(unittest.TestCase):
                 for cls in ("org.omarchy.agent", "work.agent"):
                     saved = relaunch.build_relaunch_command({"class": cls, "pid": 42})
                     self.assertNotIn("sample", saved)
-                    self.assertNotIn("sample", agents.resume_command(saved))
+                    self.assertEqual(agents.resume_command(saved), saved)
+
+    def test_a_window_reopens_with_the_permissions_it_ran_with(self):
+        """Through Omarchy's launcher it got the launcher's own, which turn most approvals off."""
+        for args, resumed in (
+            (("claude", "--permission-mode", "plan"), ("--resume", CLAUDE_ID)),
+            (("claude",), ("--resume", CLAUDE_ID)),
+            (("codex", "--sandbox", "read-only"), ("resume", CLAUDE_ID)),
+            (("codex", "--profile=careful"), ("resume", CLAUDE_ID)),
+            (("agy", "--mode", "plan", "--sandbox"), ("--conversation", CLAUDE_ID)),
+            (("opencode", "--agent", "plan"), ("--session", CLAUDE_ID)),
+            (("kilo",), ("--session", CLAUDE_ID)),
+            (("grok", "--permission-mode", "plan", "--deny", "Bash"), ("--resume", CLAUDE_ID)),
+            (("copilot", "--deny-tool", "shell(git push)", "write"), (f"--resume={CLAUDE_ID}",)),
+            (("pi", "--tools", "read,grep", "--model", "m"), ("--session", CLAUDE_ID)),
+            # The window's directory is the one it was launched from, not the one they moved to.
+            (("grok", "--cwd", "project"), ("--resume", CLAUDE_ID)),
+            (("copilot", "-C", "project"), (f"--resume={CLAUDE_ID}",)),
+        ):
+            with self.subTest(args), mock.patch.object(agents, "live_session", return_value=CLAUDE_ID):
+                saved = agents.resume_command(self.terminal(*args), pid=42)
+                self.assertEqual(saved, self.terminal(*args, *resumed))
+                self.assertEqual(agents.resume_command(saved, pid=42), saved)
+
+    def test_a_window_of_another_program_keeps_its_command(self):
+        for args in (("less", "=notes"), ("calc", "=1+1", "x"), ("btop", "")):
+            with self.subTest(args):
+                self.assertEqual(agents.resume_command(self.terminal(*args)), self.terminal(*args))
+
+    def test_an_empty_value_does_not_take_the_prompt_in_its_place(self):
+        """`claude --tools ""` turns every tool off."""
+        for args in (("claude", "--tools", ""), ("pi", "--tools", "")):
+            with self.subTest(args), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "42").mkdir()
+                argv = [*shlex.split(self.terminal(*args)), "--", "fix it"]
+                (Path(directory) / "42" / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+                with (
+                    mock.patch.object(agents.proc, "PROC_ROOT", directory),
+                    mock.patch.object(agents.proc, "is_host_process", return_value=True),
+                    mock.patch.object(relaunch, "is_replayable", return_value=True),
+                ):
+                    saved = relaunch.build_relaunch_command({"class": "org.omarchy.agent", "pid": 42})
+                self.assertEqual(saved, self.terminal(*args))
+
+    def test_a_window_with_an_unknown_option_is_not_reopened(self):
+        for agent in sorted(agents.RESUMABLE):
+            with self.subTest(agent), mock.patch.object(agents, "live_session", return_value=CLAUDE_ID):
+                self.assertIsNone(agents.resume_command(self.terminal(agent, "--new-limit"), pid=42))
+
+    def test_a_local_model_with_a_limit_is_not_given_to_the_launcher(self):
+        """The launcher starts pi with every tool."""
+        model = ("--extension", "/x.ts", "--provider", "omarchy-local", "--model", "m")
+        command = self.terminal("pi", *model, "--tools", "read")
+        self.assertEqual(agents.resume_command(command), command)
 
     def test_a_starting_prompt_is_not_given_again_without_a_session(self):
         for args, kept in (
@@ -109,25 +153,32 @@ class AgentResume(unittest.TestCase):
                 self.assertEqual(agents.resume_command(self.terminal(*args)), self.terminal(*args[:kept]))
 
     def test_an_agent_that_cannot_resume_reopens_without_its_starting_prompt(self):
+        """The command lines of Omarchy 4.6.2's omarchy-agent."""
         pipe = 'printf "%s\\n" "$1" | exec "$0" --dangerously-allow-all'
         for agent, args in (
             ("amp", ("bash", "-c", pipe, "amp", "job")),
-            ("crush", ("crush", "run", "job")),
-            ("cursor-agent", ("cursor-agent", "--yolo", "--trust", "agent", "--", "job")),
-            ("devin", ("devin", "--permission-mode", "dangerous", "--", "job")),
-            ("hermes", ("env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query=job")),
-            ("kimi", ("kimi", "--prompt", "job")),
-            ("mcode", ("mcode", "--", "job")),
-            ("muse", ("muse", "--approval-mode", "never", "--", "job")),
-            ("omp", ("omp", "--auto-approve", "--", "job")),
-            ("openclaw", ("omarchy-launch-openclaw", "--tui", "--message", "job")),
-            ("ori", ("ori", "code", "--interactive", "--prompt", "job")),
+            *((agent, (*args, "job")) for agent, args in LAUNCHED_WITH_A_PROMPT),
+            (
+                "hermes",
+                ("env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--yolo", "--tui", "--query=job"),
+            ),
             ("qwen", ("qwen", "--yolo", "--prompt-interactive=job")),
         ):
             with self.subTest(agent):
                 saved = shlex.split(agents.resume_command(self.terminal(*args)))
                 self.assertEqual(saved[-4:], ["omarchy-agent", "--inline", "--agent", agent])
                 self.assertNotIn("job", " ".join(saved))
+
+    def test_a_prompt_given_with_other_permissions_is_not_reopened_with_the_launchers(self):
+        for args in (
+            ("devin", "--permission-mode", "normal", "--", "job"),
+            ("mcode", "--sandbox", "read-only", "--", "job"),
+            ("omp", "--", "job"),
+            ("qwen", "--prompt-interactive=job"),
+            ("qwen", "--yolo", "--prompt-interactive=job", "--sandbox"),
+        ):
+            with self.subTest(args):
+                self.assertIsNone(agents.resume_command(self.terminal(*args)))
 
     def test_a_prompt_the_launcher_kept_for_itself_is_not_given_again(self):
         """It runs itself in a terminal, prompt and all, for a local model that is not running."""
@@ -236,10 +287,7 @@ class AgentResume(unittest.TestCase):
         )
         with mock.patch.object(agents, "live_session", return_value=CLAUDE_ID):
             saved = agents.resume_command(command, pid=42)
-        self.assertEqual(
-            shlex.split(saved)[-7:],
-            ["omarchy-agent", "--inline", "--agent", "claude", "--session", CLAUDE_ID, "--account-home="],
-        )
+        self.assertEqual(shlex.split(saved), [*shlex.split(command), "--resume", CLAUDE_ID])
 
     def test_a_restored_window_saves_the_session_it_moved_to(self):
         command = self.terminal("omarchy-agent", "--inline", "--agent", "claude", "--session", "old-id")
@@ -261,7 +309,7 @@ class AgentResume(unittest.TestCase):
 
     def test_an_optional_value_that_is_not_there_drops_nothing_else(self):
         self.assertEqual(
-            agents.drop_options(["--resume", "--yolo", "--resume"], {"--resume": "?"}), ["--yolo"]
+            agent_options.drop(["--resume", "--yolo", "--resume"], {"--resume": "?"}), ["--yolo"]
         )
 
     def test_codex_writer_lock_is_used_only_when_the_thread_is_unambiguous(self):
@@ -328,6 +376,17 @@ class AgentResume(unittest.TestCase):
         )
 
 
+LAUNCHED_WITH_A_PROMPT = (
+    ("crush", ("crush", "run")),
+    ("cursor-agent", ("cursor-agent", "--yolo", "--trust", "agent", "--")),
+    ("devin", ("devin", "--permission-mode", "dangerous", "--respect-workspace-trust", "false", "--")),
+    ("kimi", ("kimi", "--prompt")),
+    ("mcode", ("mcode", "--")),
+    ("muse", ("muse", "--approval-mode", "never", "--")),
+    ("omp", ("omp", "--auto-approve", "--")),
+    ("openclaw", ("omarchy-launch-openclaw", "--tui", "--message")),
+    ("ori", ("ori", "code", "--interactive", "--prompt")),
+)
 GROK_ID = "11111111-1111-7111-8111-111111111111"
 COPILOT_ID = "55555555-5555-4555-8555-555555555555"
 PI_ID = "22222222-2222-7222-8222-222222222222"
@@ -409,7 +468,9 @@ class LiveSessions(unittest.TestCase):
     def test_an_agent_started_by_hand_is_found_below_the_terminals_shell(self):
         self.process(10, "foot", children=[11])
         self.process(11, "bash", children=[12])
-        self.process(12, "agy", fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], children=[13])
+        self.process(
+            12, "agy", argv=["agy"], fds=[f"/a/antigravity-cli/presence/{AGY_ID}.lock"], children=[13]
+        )
         # One it runs as a tool is not what the terminal shows.
         self.process(13, "MainThread", fds=[f"/h/.copilot/session-state/{COPILOT_ID}/inuse.13.hold"])
         self.assertEqual(agents.find_in_terminal(10), (12, ["agy", "--conversation", AGY_ID]))
@@ -483,7 +544,9 @@ class LiveSessions(unittest.TestCase):
             argv=["codex", "-c", "check_for_update_on_startup=false"],
         )
         self.assertIsNone(agents.live_session("codex", 10))
-        self.assertEqual(agents.find_in_terminal(10), (12, ["codex"]))
+        self.assertEqual(
+            agents.find_in_terminal(10), (12, ["codex", "-c", "check_for_update_on_startup=false"])
+        )
 
     def test_an_agent_with_no_conversation_opens_a_new_one(self):
         for number, argv in enumerate(
@@ -515,6 +578,98 @@ class LiveSessions(unittest.TestCase):
             self.assertEqual(agents.find_in_terminal(pid), (pid, [name, "--session", "ses_123"]))
             self.assertIsNone(agents.explicit_session(name, ["--session", "../other"]))
 
+    def test_a_typed_agent_keeps_its_permissions(self):
+        """It came back with the account's own, which can allow more (marketplace review of 1e932dc)."""
+        for pid, argv in enumerate(
+            (
+                ["claude", "--permission-mode", "plan"],
+                ["claude", "--disallowedTools", "Bash", "Edit", "--add-dir=/work"],
+                ["claude", "--tools", ""],
+                ["codex", "--sandbox", "read-only", "-a", "on-request", "--profile", "careful"],
+                ["copilot", "--deny-tool", "shell(git push)", "write", "--available-tools"],
+                ["grok", "--sandbox", "strict", "--deny", "Bash"],
+                ["agy", "--mode", "plan", "--sandbox"],
+                ["opencode", "--agent", "plan"],
+                ["kilo", "--agent", "plan"],
+                # Their switches take a word that turns them off.
+                ["opencode", "--auto", "false", "--mdns", "no"],
+                ["kilo", "--auto", "false"],
+                ["claude", "--append-system-prompt", "- be terse"],
+                ["codex", "--remote", "unix:///run/codex.sock"],
+                ["pi", "--tools", "read,grep", "-nc"],
+            ),
+            10,
+        ):
+            with self.subTest(argv):
+                self.process(pid, argv[0], argv=argv)
+                self.assertEqual(agents.find_in_terminal(pid), (pid, argv))
+
+    def test_the_prompt_and_the_choice_of_session_are_not_among_the_options(self):
+        for pid, (argv, kept) in enumerate(
+            (
+                (["claude", "--model", "opus", "--resume", "old", "job"], ["claude", "--model", "opus"]),
+                (["claude", "--verbose", "--", "--model"], ["claude", "--verbose"]),
+                (["claude", "--file", "file_a:doc.txt", "file_b:b.txt", "--ide"], ["claude", "--ide"]),
+                (["opencode", "--auto", "--prompt", "- fix the list"], ["opencode", "--auto"]),
+                (["opencode", "--continue", "false", "--auto"], ["opencode", "--auto"]),
+                (
+                    ["codex", "-s", "read-only", "resume", "--last", "--search"],
+                    ["codex", "-s", "read-only", "--search"],
+                ),
+                (["copilot", "--plan", "-i", "job", "--continue"], ["copilot", "--plan"]),
+                (["grok", "--restore-code", "-r", "old", "--no-plan"], ["grok", "--no-plan"]),
+            ),
+            10,
+        ):
+            with self.subTest(argv):
+                self.process(pid, argv[0], argv=argv)
+                self.assertEqual(agents.find_in_terminal(pid), (pid, kept))
+
+    def test_a_typed_agent_does_not_move_to_its_directory_again(self):
+        """Grok and Copilot run in the directory they are given, which is then the terminal's too.
+        From there `..` is another one. Codex stays where it was started."""
+        for pid, (argv, kept) in enumerate(
+            (
+                (["grok", "--cwd", "..", "--no-plan"], ["grok", "--no-plan"]),
+                (["grok", "--cwd=.."], ["grok"]),
+                (["copilot", "-C", "..", "--plan"], ["copilot", "--plan"]),
+                (["codex", "-C", ".."], ["codex", "-C", ".."]),
+            ),
+            10,
+        ):
+            with self.subTest(argv):
+                self.process(pid, argv[0], argv=argv)
+                self.assertEqual(agents.find_in_terminal(pid), (pid, kept))
+
+    def test_an_option_the_wrapper_adds_at_every_start_is_saved_once(self):
+        """Arch's `codex` puts it before the options it is given. Of two values the last one counts."""
+        added = ["-c", "check_for_update_on_startup=false"]
+        self.process(10, "codex", argv=["codex", *added, "-c", "a=1", "-c", "a=2", *added, "-c", "a=1"])
+        self.assertEqual(agents.find_in_terminal(10), (10, ["codex", "-c", "a=2", *added, "-c", "a=1"]))
+
+    def test_an_agent_whose_options_are_not_understood_is_not_reopened(self):
+        """Without one that was a limit, the agent could do more than before."""
+        pid = 100
+        for agent in sorted(agents.RESUMABLE):
+            for options in (["--new-limit"], ["--new-limit=x"], ["--model"], ["--model", "--new-limit"]):
+                pid += 1
+                with self.subTest(agent=agent, options=options):
+                    self.process(pid, agent, argv=[agent, *options])
+                    self.assertIsNone(agents.find_in_terminal(pid))
+
+    def test_an_agent_that_hides_its_options_is_not_reopened(self):
+        """Node writes a program's title over its arguments and pads it, as for pi installed by npm."""
+        for pid, argv in enumerate((["pi", "", "", ""], ["claude", ""], ["codex"]), 10):
+            with self.subTest(argv):
+                self.process(pid, argv[0], argv=argv)
+                expected = (pid, ["codex"]) if argv == ["codex"] else None
+                self.assertEqual(agents.find_in_terminal(pid), expected)
+
+    def test_the_options_of_an_agent_that_is_a_script_come_after_the_script(self):
+        self.process(10, "node", argv=["node", "/usr/bin/codex", "--sandbox", "read-only"], children=[11])
+        self.process(11, "codex", argv=["/opt/codex", "--sandbox", "read-only"])
+        self.assertEqual(agents.find_in_terminal(10), (10, ["codex", "--sandbox", "read-only"]))
+
     def test_a_typed_agent_keeps_its_account(self):
         """Omarchy's own `codex` and `claude` set the directory of the account chosen in its menu."""
         self.process(10, "foot", children=[11])
@@ -535,7 +690,9 @@ class LiveSessions(unittest.TestCase):
         environ = {"CODEX_HOME": str(home)}
         for pid, option in enumerate(("-p", "--profile"), 11):
             self.process(pid, "codex", argv=["codex", option, "work"], environ=environ, fds=[rollout])
-            self.assertEqual(agents.find_in_terminal(pid), (pid, ["codex", "resume", GROK_ID]))
+            self.assertEqual(
+                agents.find_in_terminal(pid), (pid, ["codex", option, "work", "resume", GROK_ID])
+            )
 
     def test_a_job_with_a_live_file_is_not_resumed(self):
         home, rollout = self.write_rollout(GROK_ID)

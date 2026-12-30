@@ -49,6 +49,8 @@ Whatever you added by hand stays: the power menu actions, the lines in your Hypr
 
 Its own state directory, `~/.local/state/omarchy-last-session`, its config file, `~/.config/omarchy/last-session.ini`, written once with the defaults, and one file belonging to another app: before relaunching a Chromium-based browser it sets `profile.exit_type` to `Normal` in each profile's `Preferences`, because Chromium will not restore tabs after what it recorded as a crash. Nothing else in that file changes.
 
+The state directory holds the command line of each window, so a token written into an agent's option, such as inline JSON for `--mcp-config`, is stored there too. Only your user can read those files.
+
 ## Let apps save before the power goes
 
 Omarchy closes every window, one at a time, about two seconds before it powers off. Most apps hold the shutdown themselves for as long as they need. A Chromium-based browser forgets each window that closes while another of its windows is still open, and VS Code remembers only the last window closed. Both keep every window when they are told to quit first, which is what the plugin's rows for the Omarchy menu do. Print them with:
@@ -114,7 +116,7 @@ Delete that link when you remove the plugin.
 
 - Dwindle rebuilds ordinary tiled workspaces from the saved rectangles. Missing tiles give their space to neighbours. Extra and fullscreen tiles are placed last when rebuilding. Group bars and ambiguous splits can affect sizes. A workspace with an excluded tile or a tile already open at login keeps its current layout.
 - Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
-- Agent recovery depends on a saved conversation that can be identified. OpenCode and Kilo require an explicit `--session` ID. Recognized Omarchy launches drop the starting prompt. Custom wrappers and programs outside the supported formats may replay their original arguments. Exclude those windows if they run one-off jobs. Agents typed in a supported terminal reopen without their original options, including permission limits and a Codex `--profile`. They keep the Codex, Claude or Grok account directory they ran with.
+- Agent recovery depends on a saved conversation that can be identified. OpenCode and Kilo require an explicit `--session` ID. Recognized Omarchy launches drop the starting prompt. Custom wrappers and programs outside the supported formats may replay their original arguments. Exclude those windows if they run one-off jobs. An agent reopens with the options it was started with, including permission limits and a Codex `--profile`, and in the Codex, Claude or Grok account directory it ran with. If the plugin doesn't know one of the options, the agent is not reopened: a terminal it was typed in opens at a prompt in the same directory, and a window opened from Omarchy stays closed. The same goes for pi installed with npm, which hides its options. Limits set through environment variables, or changed while the agent was running, are not kept.
 - For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - Electron apps that restart themselves can be omitted. [Enable individual apps](#restarted-electron-apps) only if you trust them.

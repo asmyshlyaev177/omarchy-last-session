@@ -7,7 +7,7 @@ import re
 import shlex
 from collections.abc import Iterator
 
-from omarchy_last_session import config, conversations, proc
+from omarchy_last_session import agent_options, config, conversations, proc
 
 TITLE_SCRIPT = 'printf "\\033]2;%s\\007" "$1"; shift; exec "$@"'
 NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
@@ -15,27 +15,27 @@ NATIVE_CODEX = "/usr/lib/openai-codex/bin/codex"
 # and Copilot, which the launcher opens fresh but whose own CLIs resume by ID.
 RESUMABLE = {"agy", "claude", "codex", "copilot", "grok", "kilo", "opencode", "pi"}
 DIRECT = {"copilot", "grok"}
-# How Omarchy hands a starting prompt to each agent it cannot resume, by the program it runs
-# (omarchy-agent, 4.6.2). Amp's comes through a pipe.
-PROMPT_OPTIONS = {
-    "crush": ("crush", "run"),
-    "cursor-agent": ("cursor-agent", "--"),
-    "devin": ("devin", "--"),
-    "hermes": ("hermes", "--query"),
-    "kimi": ("kimi", "--prompt"),
-    "mcode": ("mcode", "--"),
-    "muse": ("muse", "--"),
-    "omarchy-launch-openclaw": ("openclaw", "--message"),
-    "omp": ("omp", "--"),
-    "ori": ("ori", "--prompt"),
-    "qwen": ("qwen", "--prompt-interactive"),
+# How Omarchy starts each agent it cannot resume with a prompt, up to the prompt, by the program it
+# runs (omarchy-agent, 4.6.2). Amp's comes through a pipe.
+PROMPTED = {
+    "crush": ("crush", ["run"]),
+    "cursor-agent": ("cursor-agent", ["--yolo", "--trust", "agent", "--"]),
+    "devin": ("devin", ["--permission-mode", "dangerous", "--respect-workspace-trust", "false", "--"]),
+    "hermes": ("hermes", ["chat", "--yolo", "--tui", "--query"]),
+    "kimi": ("kimi", ["--prompt"]),
+    "mcode": ("mcode", ["--"]),
+    "muse": ("muse", ["--approval-mode", "never", "--"]),
+    "omarchy-launch-openclaw": ("openclaw", ["--tui", "--message"]),
+    "omp": ("omp", ["--auto-approve", "--"]),
+    "ori": ("ori", ["code", "--interactive", "--prompt"]),
+    "qwen": ("qwen", ["--yolo", "--prompt-interactive"]),
 }
 # What Omarchy runs in a window of its own first when an agent's command is missing.
 INSTALLER = "omarchy-install-ai-cli"
 # Omarchy's provider name for a model served on this machine.
 LOCAL_PROVIDER = "omarchy-local"
-# What a pi window needs to reach a model the launcher configured.
-PI_MODEL_OPTIONS = ("--extension", "--provider", "--model")
+# What the launcher gives pi for a model it configured, in its order.
+PI_MODEL_OPTIONS = ["--extension", "--provider", "--model"]
 # What runs an agent that is a script, so the agent's own name comes second.
 INTERPRETERS = {"bash", "bun", "node", "sh"}
 # Options that answer one prompt and exit. Codex's -p names a configuration profile.
@@ -58,8 +58,9 @@ SESSION_FLAGS = {
 }
 
 
-def resume_command(command: str, pid: int | None = None, title: str = "") -> str:
-    """Replace the agent part of Omarchy's terminal wrapper, keeping its cwd and app ID."""
+def resume_command(command: str, pid: int | None = None, title: str = "") -> str | None:
+    """Replace the agent part of Omarchy's terminal wrapper, keeping its cwd and app ID. None when
+    the agent could come back with other permissions than it had."""
     try:
         argv = shlex.split(command)
         script = argv.index(TITLE_SCRIPT)
@@ -67,101 +68,75 @@ def resume_command(command: str, pid: int | None = None, title: str = "") -> str
         return command
     if argv[script - 2 : script] != ["sh", "-c"] or argv[script + 1 : script + 2] != ["_"]:
         return command
-    start = script + 3
-    agent_start = start
-    if argv[start : start + 1] == ["env"]:
-        agent_start += 1
-        while agent_start < len(argv):
-            arg = argv[agent_start]
-            if arg == "-u":
-                agent_start += 2
-            elif "=" in arg and not arg.startswith("-"):
-                agent_start += 1
-            else:
-                break
-    if agent_start >= len(argv):
+    start = find_program(argv, script + 3)
+    if start >= len(argv):
         return command
-    if os.path.basename(argv[agent_start]) == "omarchy-agent" and argv[agent_start + 1 : agent_start + 2] == [
-        "--inline"
-    ]:
-        # Older snapshots converted an unknown conversation into a global
-        # --continue. Open the harness without that guess.
-        # It starts itself this way, prompt and all, for a local model that is not running.
-        args = drop_options(argv[agent_start + 2 :], {"--continue": 0, "--prompt": 1})
-        # It names no agent when the local model is the default one, which opens in pi.
-        agent = "pi" if "--local-model" in args else option_value(args, "--agent") or "pi"
-        # A window restored once keeps the session it moved to since.
-        # The launcher refuses a session for the others, and the window would close.
-        session = None if agent in DIRECT else live_session(agent, pid)
-        if not session and agent in RESUMABLE - DIRECT:
-            selection = option_value(args, "--session")
-            if selection:
-                session = explicit_session(agent, [SESSION_FLAGS[agent], selection])
-        args = drop_options(args, {"--session": 1})
-        if session:
-            args += ["--session", session]
-        return shlex.join(argv[: agent_start + 2] + args)
-    prompted = find_prompted_agent(argv[agent_start:])
-    if prompted:
-        return shlex.join(argv[:agent_start] + build_launcher_argv(prompted, argv[start:agent_start]))
-    agent = os.path.basename(argv[agent_start])
-    if agent not in RESUMABLE:
-        return command
-    args = argv[agent_start + 1 :]
+    program = argv[start:]
+    if os.path.basename(program[0]) == "omarchy-agent" and program[1:2] == ["--inline"]:
+        resumed: list[str] | None = resume_launcher(program, pid)
+    elif os.path.basename(program[0]) in RESUMABLE:
+        has_account = any(arg.startswith("OMARCHY_AGENT_CODEX_HOME=") for arg in argv[script + 3 : start])
+        resumed = resume_agent(program, pid, title, has_account)
+    else:
+        resumed = drop_prompt(program)
+    return None if resumed is None else shlex.join(argv[:start] + resumed)
+
+
+def find_program(argv: list[str], start: int) -> int:
+    """Where the program is that env runs at start, or start itself."""
+    if argv[start : start + 1] != ["env"]:
+        return start
+    start += 1
+    while start < len(argv):
+        if argv[start] == "-u":
+            start += 2
+        elif "=" in argv[start] and not argv[start].startswith("-"):
+            start += 1
+        else:
+            break
+    return start
+
+
+def resume_launcher(program: list[str], pid: int | None) -> list[str]:
+    # Older snapshots converted an unknown conversation into a global
+    # --continue. Open the harness without that guess.
+    # It starts itself this way, prompt and all, for a local model that is not running.
+    args = agent_options.drop(program[2:], {"--continue": 0, "--prompt": 1})
+    # It names no agent when the local model is the default one, which opens in pi.
+    agent = "pi" if "--local-model" in args else agent_options.get_value(args, "--agent") or "pi"
+    # A window restored once keeps the session it moved to since.
+    # The launcher refuses a session for the others, and the window would close.
+    session = None if agent in DIRECT else live_session(agent, pid)
+    if not session and agent in RESUMABLE - DIRECT:
+        selection = agent_options.get_value(args, "--session")
+        if selection:
+            session = explicit_session(agent, [SESSION_FLAGS[agent], selection])
+    args = agent_options.drop(args, {"--session": 1})
+    return program[:2] + args + (["--session", session] if session else [])
+
+
+def resume_agent(program: list[str], pid: int | None, title: str, has_account: bool) -> list[str] | None:
+    """The agent's own command, not the launcher's, which gives it permissions of its own."""
+    binary, args = program[0], program[1:]
+    agent = os.path.basename(binary)
+    options = agent_options.keep(agent, args)
+    if options is None:
+        return None
+    session = live_session(agent, pid)
     if agent == "codex":
-        session = (
-            live_session(agent, pid)
-            or conversations.codex_thread_from_title(pid, title)
-            or explicit_session(agent, args)
-        )
-        binary = NATIVE_CODEX if os.access(NATIVE_CODEX, os.X_OK) else agent
+        session = session or conversations.codex_thread_from_title(pid, title)
         # The account wrapper is bypassed only when Omarchy already provided
         # an explicit home (including its explicit selection of Main).
-        if not any(a.startswith("OMARCHY_AGENT_CODEX_HOME=") for a in argv[start:agent_start]):
-            binary = agent
-        # Keep Omarchy's approval policy and the account chosen for the window.
-        resume = [binary, "--approve-for-me", "resume"]
-        if session:
-            resume.append(session)
-    elif agent in DIRECT:
-        session = live_session(agent, pid) or explicit_session(agent, args)
-        # Only the launcher's known policy flags survive. A positional argument or an
-        # unfamiliar option may be a one-shot job, even without a "--" separator.
-        resume = [argv[agent_start]]
-        if agent == "copilot" and args[:1] == ["--allow-all"]:
-            resume += args[:1]
-        if agent == "grok" and args[:2] == ["--permission-mode", "bypassPermissions"]:
-            resume += args[:2]
-        if session:
-            resume += build_session_arguments(agent, session)
-    elif agent == "pi" and any(option in args for option in PI_MODEL_OPTIONS):
-        session = live_session(agent, pid) or explicit_session(agent, args)
-        provider, model = option_value(args, "--provider"), option_value(args, "--model")
-        if provider == LOCAL_PROVIDER and model:
-            # The launcher starts the local model server first when it is down.
-            resume = ["omarchy-agent", "--inline", "--local-model", model]
-        else:
-            resume = [argv[agent_start]]
-            for option in PI_MODEL_OPTIONS:
-                value = option_value(args, option)
-                if value:
-                    resume += [option, value]
-        if session:
-            resume += ["--session", session]
-    else:
-        session = live_session(agent, pid) or explicit_session(agent, args)
-        resume = build_launcher_argv(agent, argv[start:agent_start], session)
-    return shlex.join(argv[:agent_start] + resume)
-
-
-def build_launcher_argv(agent: str, environment: list[str], session: str | None = None) -> list[str]:
-    argv = ["omarchy-agent", "--inline", "--agent", agent]
-    if session:
-        argv += ["--session", session]
-    for arg in environment:
-        if arg.startswith(f"OMARCHY_AGENT_{agent.upper()}_HOME="):
-            argv.append("--account-home=" + arg.split("=", 1)[1])
-    return argv
+        binary = NATIVE_CODEX if has_account and os.access(NATIVE_CODEX, os.X_OK) else agent
+    session = session or explicit_session(agent, args)
+    resume = build_session_arguments(agent, session) if session else []
+    if options[::2] == PI_MODEL_OPTIONS and options[3] == LOCAL_PROVIDER:
+        # The launcher starts the local model server first when it is down.
+        return ["omarchy-agent", "--inline", "--local-model", options[5], *resume]
+    if agent == "codex" and not session:
+        # Its picker, since the conversation on screen is not known.
+        resume = ["resume"]
+    return [binary, *options, *resume]
 
 
 def is_installer(argv: list[str]) -> bool:
@@ -190,12 +165,21 @@ def runs_installer(script: str) -> bool:
     return False
 
 
-def find_prompted_agent(argv: list[str]) -> str | None:
-    """The agent Omarchy started with a prompt and cannot resume, which would do the job again."""
-    if argv[:2] == ["bash", "-c"] and argv[3:4] == ["amp"]:
-        return "amp"
-    agent, option = PROMPT_OPTIONS.get(os.path.basename(argv[0]), (None, ""))
-    return agent if any(arg == option or arg.startswith(option + "=") for arg in argv[1:]) else None
+def drop_prompt(program: list[str]) -> list[str] | None:
+    """The command of an agent Omarchy cannot resume, without a starting prompt, which would do the
+    job again. The launcher opens it then, so None when it had options the launcher does not give."""
+    if program[:2] == ["bash", "-c"] and program[3:4] == ["amp"]:
+        return ["omarchy-agent", "--inline", "--agent", "amp"]
+    if os.path.basename(program[0]) not in PROMPTED:
+        return program
+    agent, (*options, prompt) = PROMPTED[os.path.basename(program[0])]
+    if not any(arg == prompt or arg.startswith(prompt + "=") for arg in program[1:]):
+        return program
+    given = program[1 + len(options) :]
+    is_launchers = program[1 : 1 + len(options)] == options and (
+        (len(given) == 2 and given[0] == prompt) or (len(given) == 1 and given[0].startswith(prompt + "="))
+    )
+    return ["omarchy-agent", "--inline", "--agent", agent] if is_launchers else None
 
 
 def build_session_arguments(agent: str, session: str) -> list[str]:
@@ -205,50 +189,14 @@ def build_session_arguments(agent: str, session: str) -> list[str]:
 
 
 def explicit_session(agent: str, args: list[str]) -> str | None:
-    value = option_value(args, SESSION_FLAGS[agent])
+    value = agent_options.get_value(args, SESSION_FLAGS[agent])
     if not value and agent in DIRECT:
-        value = option_value(args, "-r")
+        value = agent_options.get_value(args, "-r")
     if not value:
         return None
     if agent in {"opencode", "kilo"}:
         return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,255}", value) else None
     return value if conversations.UUID.fullmatch(value) else None
-
-
-def option_value(args: list[str], option: str) -> str | None:
-    for flag, value in zip(args, args[1:] + [""]):
-        if flag == "--":
-            break
-        if flag.startswith(option + "="):
-            return flag.split("=", 1)[1] or None
-        if flag == option and value and not value.startswith("-"):
-            return value
-    return None
-
-
-def drop_options(args: list[str], options: dict[str, int | str]) -> list[str]:
-    """args without the given options and their values, and without a prompt after --."""
-    kept: list[str] = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg == "--":
-            break
-        name = arg.split("=", 1)[0]
-        arity = options.get(name)
-        if arity is None:
-            kept.append(arg)
-            index += 1
-            continue
-        index += 1
-        if "=" in arg:
-            continue
-        if arity == "?":
-            if index < len(args) and not args[index].startswith("-"):
-                index += 1
-        else:
-            index += int(arity)
-    return kept
 
 
 def live_session(agent: str, terminal_pid: int | None) -> str | None:
@@ -283,29 +231,37 @@ def iter_without_tools(pid: int) -> Iterator[int]:
 
 def find_in_terminal(pid: int) -> tuple[int, list[str]] | None:
     """(pid, command that reopens its session) of the nearest agent at or under pid, a terminal or
-    what a pane of one runs, or that opens a new one when it has none yet."""
-    nearest: tuple[int, list[str]] | None = None
+    what a pane of one runs, or that opens a new one when it has none yet. None as well for an
+    agent whose options cannot be told."""
+    nearest: tuple[int, str] | None = None
     for current in iter_without_tools(pid):
         argv = proc.read_cmdline(current) or []
         recognized = name_agent(argv)
         if recognized and is_one_shot(recognized, argv):
             return None
         for agent, finder in conversations.LIVE_FINDERS.items():
-            if nearest and agent != nearest[1][0]:
+            if nearest and agent != nearest[1]:
                 continue
             session = finder(current)
             if session:
-                found = nearest[0] if nearest else current
-                return found, [agent, *build_session_arguments(agent, session)]
+                return build_typed_command(nearest[0] if nearest else current, agent, session)
         name = name_interactive_agent(argv) if nearest is None else None
         if name:
-            command = [name]
-            if name in {"opencode", "kilo"}:
-                selected = explicit_session(name, argv)
-                if selected:
-                    command += build_session_arguments(name, selected)
-            nearest = current, command
-    return nearest
+            nearest = current, name
+    return build_typed_command(*nearest, None) if nearest else None
+
+
+def build_typed_command(pid: int, agent: str, session: str | None) -> tuple[int, list[str]] | None:
+    argv = proc.read_arguments(pid)
+    args = split_arguments(argv) if argv else None
+    options = None if args is None else agent_options.keep(agent, args)
+    if args is None or options is None:
+        return None
+    # It reopens where it moved to, and a relative directory would move it again.
+    options = agent_options.drop(options, agent_options.MOVES.get(agent, {}))
+    if session is None and agent in {"opencode", "kilo"}:
+        session = explicit_session(agent, args)
+    return pid, [agent, *options, *(build_session_arguments(agent, session) if session else [])]
 
 
 def pin_account(agent: str, pid: int) -> list[str]:
@@ -332,9 +288,14 @@ def name_interactive_agent(argv: list[str]) -> str | None:
     name = name_agent(argv)
     if name is None:
         return None
-    args = argv[1:] if os.path.basename(argv[0]) == name else argv[2:]
+    args = split_arguments(argv)
     is_job = bool(args) and not args[0].startswith("-") and args[0] != "resume"
     return None if is_job else name
+
+
+def split_arguments(argv: list[str]) -> list[str]:
+    """What an agent was given, after its own name and that of what runs it."""
+    return argv[2:] if os.path.basename(argv[0]) in INTERPRETERS else argv[1:]
 
 
 def name_agent(argv: list[str]) -> str | None:

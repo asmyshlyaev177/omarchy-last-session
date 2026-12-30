@@ -55,7 +55,10 @@ def render(*os_windows, cmdlines=None):
             for process in window["foreground_processes"]
             if "pid" in process
         }
-    with mock.patch.object(proc, "read_cmdline", side_effect=cmdlines.get):
+    with (
+        mock.patch.object(proc, "read_cmdline", side_effect=cmdlines.get),
+        mock.patch.object(proc, "read_arguments", side_effect=cmdlines.get),
+    ):
         return kitty.render_session([{"tabs": list(tabs)} for tabs in os_windows]).splitlines()
 
 
@@ -217,7 +220,7 @@ class AgentInAPane(unittest.TestCase):
             mock.patch.object(kitty.config, "TUI_PROGRAMS", {"copilot"}),
             mock.patch.object(kitty, "read_host_program", return_value=["copilot", "-p", "job"]),
         ):
-            self.assertEqual(kitty.build_program_argv({"foreground_processes": [{"pid": 77}]}), [])
+            self.assertEqual(kitty.find_program({"foreground_processes": [{"pid": 77}]}), ([], None))
 
     def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True):
         reported = {**pane(1, "/repo"), "pid": pid}
@@ -249,7 +252,28 @@ class AgentInAPane(unittest.TestCase):
     def test_an_account_directory_cannot_add_a_line_to_the_session_file(self):
         with mock.patch.object(proc, "read_environ", return_value={"CODEX_HOME": "/a\nlaunch evil"}):
             argv = self.render(50, {}, {50: "codex"}, {50: ["codex"]})
-        self.assertEqual(argv[-1], "--cwd=/repo")
+        # shlex keeps the $ of the $'...' that kitty reads: tests/integration has the real one.
+        self.assertEqual(argv[-2:], ["$CODEX_HOME=/a\\u000alaunch evil", "codex"])
+
+    def test_an_option_comes_back_whatever_is_in_its_value(self):
+        for value, written in (
+            ("", ""),
+            ("it's\na \\ list\u2028", "$it\\u0027s\\u000aa \\u005c list\\u2028"),
+        ):
+            with self.subTest(value):
+                claude = ["claude", "--append-system-prompt", value]
+                argv = self.render(50, {}, {50: "claude"}, {50: claude})
+                self.assertEqual(argv[-3:], ["claude", "--append-system-prompt", written])
+
+    def test_an_agent_that_moved_to_a_directory_reopens_there(self):
+        """Its pane reports the directory of the shell it was typed in."""
+        tree, comms = {50: [51]}, {50: "bash", 51: "grok"}
+        argvs = {50: ["bash"], 51: ["grok", "--cwd", "project"]}
+        for moved_to, pane_argv in (("/repo/project", ["--cwd=/repo/project"]), ("/a\nb", ["--cwd=/repo"])):
+            with self.subTest(moved_to), mock.patch.object(proc, "read_cwd", return_value=moved_to):
+                argv = self.render(50, tree, comms, argvs)
+                self.assertEqual([arg for arg in argv if arg.startswith("--cwd")], pane_argv)
+                self.assertEqual("grok" in argv, moved_to == "/repo/project")
 
     def test_one_that_is_not_on_path_leaves_the_prompt(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_installed=False)

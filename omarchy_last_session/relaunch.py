@@ -66,13 +66,17 @@ def build_relaunch_command(
     if cmd and (cls.startswith("org.omarchy.") or agents.TITLE_SCRIPT in shlex.split(cmd)):
         if agents.is_installer(shlex.split(cmd)):
             return None
-        cmd = agents.resume_command(cmd, pid, client.get("title", ""))
+        cmd = agents.resume_command(cmd, pid, client.get("title", "")) or ""
     return add_restore_flag(cmd, cls) if cmd else None
 
 
 def read_relaunch_argv(pid: int) -> list[str]:
     """argv, with a mounted AppImage's binary swapped for the AppImage file,
-    since the mount is gone after a reboot."""
+    since the mount is gone after a reboot. A window Omarchy opened keeps its
+    empty arguments, which an agent's option can have for a value."""
+    exact = proc.read_arguments(pid) or []
+    if agents.TITLE_SCRIPT in exact:
+        return exact
     argv = proc.read_cmdline(pid) or []
     if not argv or not is_in_appimage_mount(argv[0]):
         return argv
@@ -211,13 +215,13 @@ def add_prompt(top_pid: int, program_pid: int, program: list[str]) -> list[str]:
 
 def read_tui_argv(pid: int) -> list[str]:
     """Empty for a process that is gone, so the terminal falls back to its shell."""
-    argv = proc.read_cmdline(pid) or [proc.read_comm(pid) or ""]
-    return drop_per_run_args(argv)
+    comm = proc.read_comm(pid)
+    return drop_per_run_args(proc.read_cmdline(pid) or ([comm] if comm else []))
 
 
 def drop_per_run_args(argv: list[str]) -> list[str]:
     """Without the arguments that point at nothing once the process is gone."""
-    return [arg for arg in argv if arg and not arg.startswith(config.PER_RUN_ARG_PREFIXES)]
+    return [arg for arg in argv if not arg.startswith(config.PER_RUN_ARG_PREFIXES)]
 
 
 def build_terminal_argv(binary: str, cwd_flag: str, cwd: str) -> list[str]:

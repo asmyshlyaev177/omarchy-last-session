@@ -156,6 +156,7 @@ class TerminalWindowsOfOneProcess(StateDirCase):
             mock.patch.object(proc, "list_children", side_effect=lambda pid: self.CHILDREN.get(pid, [])),
             mock.patch.object(proc, "read_comm", side_effect=self.COMMS.get),
             mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
+            mock.patch.object(proc, "read_arguments", side_effect=argvs.get),
             mock.patch.object(proc, "read_cwd", side_effect=self.CWDS.get),
             pretend_runnable(),
         ):

@@ -977,7 +977,7 @@ class LiveRestore(unittest.TestCase):
         opened = self.open_uneven_tiles()
         prompt = os.path.join(self.work, "prompt")
         with open(prompt, "w") as f:
-            f.write("agy\n")
+            f.write("agy --mode plan\n")
         starts = os.path.join(c.home, ".agy-starts")
 
         def count_starts():
@@ -995,7 +995,7 @@ class LiveRestore(unittest.TestCase):
 
         saved = self.snapshot("shutdown", "state")
         command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
-        self.assertEqual(shlex.split(command)[-2:], ["bash", "agy"])
+        self.assertEqual(shlex.split(command)[-4:], ["bash", "agy", "--mode", "plan"])
         with open(os.path.join(c.home, ".agy-fails"), "w"):
             pass
         self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
@@ -1718,9 +1718,11 @@ class LiveRestore(unittest.TestCase):
         c = self.comp
         c.boot(MONITORS)
         self.write_kitty_config()
+        # Values with a line break, quotes and nothing in them, as bash writes them.
+        options = r"""--mode plan --settings $'{\n "a": "it\'s $HOME"}' --agent ''"""
         prompt, starts = os.path.join(self.work, "prompt"), os.path.join(c.home, ".agy-starts")
         with open(prompt, "w") as f:
-            f.write("agy\n")
+            f.write("agy " + options + "\n")
         pid = c.open_window("kitty")["pid"]
         wait_for(lambda: c.kitten(pid, "ls", check=False), "kitty to listen")
         launch = ("launch", "--type=window", "--location=vsplit", "--cwd=/usr")
@@ -1739,6 +1741,10 @@ class LiveRestore(unittest.TestCase):
         listing = wait_for(lambda: c.kitten(live[0]["pid"], "ls", check=False), "kitty to listen again")
         self.assertEqual(kitty_directories(listing), before)
         wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
+        given = subprocess.run(
+            ["bash", "-c", f"printf '%q ' {options}"], capture_output=True, text=True
+        ).stdout
+        self.assertEqual(pathlib.Path(starts).read_text().splitlines(), [given] * 2)
         self.assertEqual(kitty_directories(c.kitten(live[0]["pid"], "ls")), before)
 
     def test_an_agent_in_one_window_of_a_shared_terminal_comes_back_once(self):
@@ -1747,7 +1753,7 @@ class LiveRestore(unittest.TestCase):
         c.boot(MONITORS)
         prompt, starts = os.path.join(self.work, "prompt"), os.path.join(c.home, ".agy-starts")
         with open(prompt, "w") as f:
-            f.write("agy\n")
+            f.write("agy --mode plan\n")
         opened = {}
         shells = ((1, "/usr", "--norc"), (3, "/var", f"--rcfile {prompt}"), (4, "/etc", "--norc"))
         for workspace, directory, option in shells:
@@ -1767,6 +1773,7 @@ class LiveRestore(unittest.TestCase):
         restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
+        self.assertEqual(pathlib.Path(starts).read_text().split(), ["--mode", "plan"] * 2)
         self.assertEqual(commands(self.snapshot("save", "state")), before)
 
     def test_a_session_from_two_monitors_comes_back_on_one(self):

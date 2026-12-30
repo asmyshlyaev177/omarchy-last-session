@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import chromium, cli, config, hypr, proc, session
+from omarchy_last_session import agents, chromium, cli, config, hypr, proc, session
 from omarchy_last_session.restore import launch
 from tests.helpers import (
     RestoreHarness,
@@ -174,6 +174,15 @@ class PrivateLaunch(RestoreHarness):
                 except OSError:
                     pass
                 self.assertEqual(self.state_files(), before)
+
+
+class AgentWindow(RestoreHarness):
+    def test_it_is_launched_as_it_was_saved(self):
+        """A newer version can have saved an option this one does not know, and it may be a limit."""
+        agent = shlex.join(["foot", "-e", "sh", "-c", agents.TITLE_SCRIPT, "_", "agy", "agy", "--new-limit"])
+        with mock.patch.object(launch, "exec_saved_command") as launched:
+            launch.launch_saved_windows([saved_window("org.omarchy.agent", cmd=agent)], {}, set())
+        self.assertEqual([call.args[0] for call in launched.call_args_list], [agent])
 
 
 class Launcher(StateDirCase):

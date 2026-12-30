@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from omarchy_last_session import agents, chromium, config, hypr, log, relaunch, sandbox, session, warn
+from omarchy_last_session import chromium, config, hypr, log, relaunch, sandbox, session, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
@@ -64,8 +64,6 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
             chromium.prepare_restore(win["class"], win["cmd"])
             starting.add(program)
         command = shlex.quote(launcher) if launcher else win["cmd"]
-        if not restarted and agents.TITLE_SCRIPT in shlex.split(command):
-            command = agents.resume_command(command)
         exec_saved_command(command, build_exec_rules(win, origins))
         log(f"launched {win['class']} onto workspace {hypr.format_workspace_selector(win['workspace'])}")
         time.sleep(config.SPAWN_STAGGER)

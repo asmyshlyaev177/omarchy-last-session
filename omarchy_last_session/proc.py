@@ -40,6 +40,17 @@ def read_cmdline(pid: int) -> list[str] | None:
         return None
 
 
+def read_arguments(pid: int) -> list[str] | None:
+    """argv with its empty arguments, which read_cmdline leaves out. None when the process wrote a
+    title over it, as Node does, padded with what reads as empty arguments."""
+    try:
+        with open(f"{PROC_ROOT}/{pid}/cmdline", "rb") as f:
+            argv = [os.fsdecode(part) for part in f.read().split(b"\0")[:-1]]
+    except OSError:
+        return None
+    return argv if len(argv) == 1 or any(argv[1:]) else None
+
+
 def read_cwd(pid: int) -> str | None:
     try:
         return os.readlink(f"{PROC_ROOT}/{pid}/cwd")

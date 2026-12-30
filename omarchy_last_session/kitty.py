@@ -195,11 +195,13 @@ def render_launch(window: Pane, location: str | None) -> str:
     if location:
         argv.append("--location=" + location)
     argv += ["--var", f"{PANE_VAR}={window['id']}"]
-    if is_one_line(window.get("cwd") or ""):
-        argv.append("--cwd=" + window["cwd"])
+    program, moved_to = find_program(window)
+    cwd = moved_to or window.get("cwd") or ""
+    if is_one_line(cwd):
+        argv.append("--cwd=" + cwd)
     if is_named(window):
         argv.append("--title=" + window["title"])
-    return shlex.join(argv + build_program_argv(window))
+    return " ".join(map(quote, argv + program))
 
 
 def render_active_pane(tab: Tab) -> list[str]:
@@ -218,24 +220,38 @@ def render_active_tab(tabs: list[Tab]) -> list[str]:
     return []
 
 
-def build_program_argv(window: Pane) -> list[str]:
-    """The TUI or agent a pane is running. A pane at a prompt is left to kitty, which
-    opens the user's shell in its directory."""
+def find_program(window: Pane) -> tuple[list[str], str | None]:
+    """The TUI or agent a pane is running, and the directory of the agent, which can be another
+    than the pane's. A pane at a prompt is left to kitty, which opens the user's shell in its
+    directory."""
     for process in window.get("foreground_processes") or []:
         argv = read_host_program(process.get("pid"))
         if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS and not agents.name_agent(argv):
-            return argv if all(is_one_line(arg) for arg in argv) else []
-    return build_agent_argv(window.get("pid"))
+            return (argv if all(is_one_line(arg) for arg in argv) else []), None
+    return find_agent(window.get("pid"))
 
 
-def build_agent_argv(pid: int | None) -> list[str]:
-    if pid is None or not proc.is_host_process(pid):
-        return []
-    agent = relaunch.find_agent(pid)
-    # An account directory is a path, which can hold a line break.
-    if agent is None or not all(is_one_line(arg) for arg in agent[1]):
-        return []
-    return relaunch.add_prompt(pid, *agent)
+def find_agent(pid: int | None) -> tuple[list[str], str | None]:
+    agent = relaunch.find_agent(pid) if pid is not None and proc.is_host_process(pid) else None
+    if pid is None or agent is None:
+        return [], None
+    cwd = proc.read_cwd(agent[0])
+    if not all(map(is_unicode, agent[1])) or not is_one_line(cwd or "/"):
+        return [], None
+    return relaunch.add_prompt(pid, *agent), cwd
+
+
+def quote(arg: str) -> str:
+    """For a launch line, where kitty reads $'...' as bash does. An option's value or an account
+    directory can hold a line break, which would start another directive."""
+    if not arg or is_one_line(arg):
+        return shlex.quote(arg)
+    escaped = (f"\\u{ord(char):04x}" if needs_escape(char) else char for char in arg)
+    return "$'" + "".join(escaped) + "'"
+
+
+def needs_escape(char: str) -> bool:
+    return char in "\\'" or (not char.isprintable() and char <= "\uffff")
 
 
 def read_host_program(pid: int | None) -> list[str]:
@@ -255,4 +271,8 @@ def is_one_line(text: str) -> bool:
     """Kitty reads a session file one directive per line, and a pane's title is
     whatever ran in it printed, so text spanning lines is dropped. So is a path that is not UTF-8."""
     # Kitty splits with str.splitlines(), which also breaks at \v, \f, \x1c-\x1e, \x85 and \u2028.
-    return text.splitlines() == [text] and not any("\ud800" <= char <= "\udfff" for char in text)
+    return text.splitlines() == [text] and is_unicode(text)
+
+
+def is_unicode(text: str) -> bool:
+    return not any("\ud800" <= char <= "\udfff" for char in text)
