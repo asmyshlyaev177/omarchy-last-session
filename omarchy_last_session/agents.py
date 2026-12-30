@@ -38,7 +38,7 @@ LOCAL_PROVIDER = "omarchy-local"
 PI_MODEL_OPTIONS = ("--extension", "--provider", "--model")
 # What runs an agent that is a script, so the agent's own name comes second.
 INTERPRETERS = {"bash", "bun", "node", "sh"}
-# Options that answer one prompt and exit.
+# Options that answer one prompt and exit. Codex's -p names a configuration profile.
 ONE_SHOT_OPTIONS = {"-p", "--print"}
 ACCOUNT_DIRS = {
     "codex": ("CODEX_HOME", "~/.codex"),
@@ -322,12 +322,10 @@ def same_account(agent: str, pid: int) -> bool:
 
 
 def is_one_shot(agent: str, argv: list[str]) -> bool:
+    if agent == "codex":
+        return "exec" in argv[1:]
     options = {arg.split("=", 1)[0] for arg in argv[1:]}
-    return (
-        bool(ONE_SHOT_OPTIONS & options)
-        or (agent == "copilot" and "--prompt" in options)
-        or (agent == "codex" and "exec" in argv[1:])
-    )
+    return bool(ONE_SHOT_OPTIONS & options) or (agent == "copilot" and "--prompt" in options)
 
 
 def name_interactive_agent(argv: list[str]) -> str | None:
