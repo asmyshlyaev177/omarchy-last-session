@@ -246,6 +246,11 @@ class AgentInAPane(unittest.TestCase):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
         self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
 
+    def test_an_account_directory_cannot_add_a_line_to_the_session_file(self):
+        with mock.patch.object(proc, "read_environ", return_value={"CODEX_HOME": "/a\nlaunch evil"}):
+            argv = self.render(50, {}, {50: "codex"}, {50: ["codex"]})
+        self.assertEqual(argv[-1], "--cwd=/repo")
+
     def test_one_that_is_not_on_path_leaves_the_prompt(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_installed=False)
         self.assertEqual(argv[-1], "--cwd=/repo")

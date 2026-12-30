@@ -76,6 +76,11 @@ class FindDescendant(unittest.TestCase):
         pretend_host_process(self)
         self.assertEqual(self.search({1: [2], 2: [3], 3: []}, {3: "nvim"}), 3)
 
+    def test_finds_the_process_it_starts_from(self):
+        """A terminal window's own program, when no shell started it."""
+        pretend_host_process(self)
+        self.assertEqual(self.search({}, {1: "nvim"}), 1)
+
     def test_stops_at_max_depth(self):
         pretend_host_process(self)
         self.assertIsNone(self.search({1: [2], 2: [3], 3: [4], 4: []}, {4: "nvim"}, max_depth=2))
@@ -98,6 +103,28 @@ class FindDescendant(unittest.TestCase):
 
 
 HOST_NAMESPACES_ALL = proc.HOST_NAMESPACES
+
+
+class ListTerminalSessions(FakeProc):
+    def write_stat(self, pid, session, tty, started, comm="zsh"):
+        fields = ["S", "1", str(pid), str(session), str(tty), *["0"] * 14, str(started), "0"]
+        self.write(pid, "stat", f"{pid} ({comm}) {' '.join(fields)}\n")
+
+    def list_under(self, children):
+        with mock.patch.object(proc, "list_children", return_value=children):
+            return proc.list_terminal_sessions(1)
+
+    def test_the_oldest_comes_first_whatever_its_pid(self):
+        """Pids start over, and /proc lists children by the thread that started them."""
+        self.write_stat(40, 40, 34816, 900)
+        self.write_stat(7, 7, 34817, 1000, comm="a) S 9 (b")
+        self.assertEqual(self.list_under([7, 40]), [40, 7])
+
+    def test_what_is_on_no_terminal_of_its_own_is_left_out(self):
+        self.write_stat(5, 5, 0, 10)
+        self.write_stat(6, 1, 34816, 20)
+        self.write_stat(8, 8, 34817, 30)
+        self.assertEqual(self.list_under([5, 6, 8, 404]), [8])
 
 
 class IsHostProcess(FakeProc):

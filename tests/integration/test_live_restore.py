@@ -1741,6 +1741,34 @@ class LiveRestore(unittest.TestCase):
         wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
         self.assertEqual(kitty_directories(c.kitten(live[0]["pid"], "ls")), before)
 
+    def test_an_agent_in_one_window_of_a_shared_terminal_comes_back_once(self):
+        """kitty --single-instance runs every window in one process, as ghostty can."""
+        c = self.comp
+        c.boot(MONITORS)
+        prompt, starts = os.path.join(self.work, "prompt"), os.path.join(c.home, ".agy-starts")
+        with open(prompt, "w") as f:
+            f.write("agy\n")
+        opened = {}
+        shells = ((1, "/usr", "--norc"), (3, "/var", f"--rcfile {prompt}"), (4, "/etc", "--norc"))
+        for workspace, directory, option in shells:
+            c.dispatch(f"hl.dsp.focus({{ workspace = {workspace} }})")
+            opened[workspace] = c.open_window(f"kitty --single-instance -d {directory} bash {option} -i")
+        wait_for(lambda: os.path.exists(starts), "the agent to start")
+        self.assertEqual(len({w["pid"] for w in opened.values()}), 1)
+
+        def commands(saved):
+            return {w["workspace"]["id"]: shlex.split(w["cmd"]) for w in saved["windows"]}
+
+        before = commands(self.snapshot("shutdown", "state"))
+        self.assertEqual({ws: cmd[2] for ws, cmd in before.items()}, {1: "/usr", 3: "/var", 4: "/etc"})
+        self.assertEqual([ws for ws, cmd in before.items() if "agy" in cmd], [3])
+        c.shutdown()
+        c.boot(MONITORS)
+        restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
+        self.assertEqual(commands(self.snapshot("save", "state")), before)
+
     def test_a_session_from_two_monitors_comes_back_on_one(self):
         """Undocked between logins. The second monitor's windows have nowhere
         of their own to go, so they must land on the one that is left rather

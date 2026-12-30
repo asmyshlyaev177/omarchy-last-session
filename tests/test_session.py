@@ -2,6 +2,7 @@ import glob
 import io
 import json
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr, kitty, proc, sandbox, session
+from omarchy_last_session import chromium, config, hypr, kitty, proc, relaunch, sandbox, session
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
@@ -41,7 +42,7 @@ class Save(StateDirCase):
         self.assertEqual(len([line for line in lines if "no-launcher-either" in line]), 1)
 
     def test_a_window_that_cannot_be_read_does_not_keep_the_others_from_being_saved(self):
-        def build(window, session_file=None):
+        def build(window, *_):
             if window["class"] == "odd":
                 raise KeyError("--token=hunter2")
             return "foot"
@@ -130,6 +131,66 @@ class Save(StateDirCase):
                 ("google-chrome", False, browser),
             ],
         )
+
+
+class TerminalWindowsOfOneProcess(StateDirCase):
+    """ghostty and kitty can run every window in one process, so what runs under it is in one of
+    them. Each window had the first agent found there, and one conversation came back in all."""
+
+    TERMINAL = 7
+    COMMS = {7: "ghostty", 20: "bash", 21: "opencode", 30: "bash", 40: "nvim", 50: "bash"}
+    CHILDREN = {7: [20, 30, 40, 50], 20: [21]}
+    CWDS = {20: "/a", 21: "/a", 30: "/b", 40: "/c", 50: "/d", 7: "/"}
+
+    def save(self, windows, sessions):
+        """Windows as (stableId, workspace), in the order Hyprland lists them."""
+        clients = [
+            client("com.mitchellh.ghostty", pid=self.TERMINAL, stableId=stable, workspace={"id": ws})
+            for stable, ws in windows
+        ]
+        argvs = {pid: [comm] for pid, comm in self.COMMS.items()}
+        with (
+            mock.patch.object(hypr, "query", return_value=clients),
+            mock.patch.object(hypr, "get_scrolling_seats", return_value={}),
+            mock.patch.object(proc, "list_terminal_sessions", return_value=sessions),
+            mock.patch.object(proc, "list_children", side_effect=lambda pid: self.CHILDREN.get(pid, [])),
+            mock.patch.object(proc, "read_comm", side_effect=self.COMMS.get),
+            mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
+            mock.patch.object(proc, "read_cwd", side_effect=self.CWDS.get),
+            pretend_runnable(),
+        ):
+            session.save_session()
+        return {w["workspace"]["id"]: shlex.split(w["cmd"])[1:] for w in self.read_session()}
+
+    def test_each_window_comes_back_with_what_it_ran(self):
+        saved = self.save(
+            [("1800000d", 4), ("18000007", 2), ("18000009", 3), ("18000005", 1)], [20, 30, 40, 50]
+        )
+        prompt = ["sh", "-c", relaunch.THEN_PROMPT, "bash"]
+        self.assertEqual(
+            saved,
+            {
+                1: ["--working-directory=/a", "-e", *prompt, "opencode"],
+                2: ["--working-directory=/b"],
+                3: ["--working-directory=/c", "-e", "nvim"],
+                4: ["--working-directory=/d"],
+            },
+        )
+
+    def test_a_window_nothing_was_found_for_gets_no_other_windows_program(self):
+        saved = self.save([("1", 1), ("2", 2)], [20])
+        self.assertIn("opencode", saved[1])
+        self.assertEqual(saved[2], [f"--working-directory={relaunch.HOME}"])
+
+    def test_a_sandboxed_window_does_not_shift_the_others(self):
+        with mock.patch.object(proc, "is_host_process", side_effect=lambda pid: pid != 30):
+            saved = self.save([("1", 1), ("2", 2), ("3", 3)], [20, 30, 40])
+        self.assertEqual(saved[2], [f"--working-directory={relaunch.HOME}"])
+        self.assertEqual(saved[3], ["--working-directory=/c", "-e", "nvim"])
+
+    def test_a_lone_window_is_searched_whole(self):
+        """Its tabs and splits are all under the process, and any of them may hold the program."""
+        self.assertEqual(self.save([("1", 1)], [50])[1], ["--working-directory=/c", "-e", "nvim"])
 
 
 class SecondWindowOfOneProcess(StateDirCase):

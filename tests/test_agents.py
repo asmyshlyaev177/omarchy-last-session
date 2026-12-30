@@ -515,9 +515,27 @@ class LiveSessions(unittest.TestCase):
             self.assertEqual(agents.find_in_terminal(pid), (pid, [name, "--session", "ses_123"]))
             self.assertIsNone(agents.explicit_session(name, ["--session", "../other"]))
 
-    def test_a_typed_agent_does_not_switch_accounts(self):
-        self.process(11, "codex", argv=["codex"], environ={"CODEX_HOME": "/different-account"})
-        self.assertIsNone(agents.find_in_terminal(11))
+    def test_a_typed_agent_keeps_its_account(self):
+        """Omarchy's own `codex` and `claude` set the directory of the account chosen in its menu."""
+        self.process(10, "foot", children=[11])
+        self.process(11, "bash", children=[12], argv=["bash"])
+        self.process(12, "codex", argv=["codex"], environ={"CODEX_HOME": "/other account"})
+        with mock.patch.object(relaunch, "is_runnable", return_value=True):
+            saved = shlex.split(relaunch.build_terminal_command(10, "foot"))
+        self.assertEqual(saved[-4:], ["bash", "env", "CODEX_HOME=/other account", "codex"])
+
+    def test_an_agent_on_the_account_of_the_login_names_none(self):
+        for pid, environ in ((11, {}), (12, {"CODEX_HOME": str(self.home / ".codex") + "/"})):
+            self.process(pid, "codex", argv=["codex"], environ=environ)
+            self.assertEqual(agents.pin_account("codex", pid), [])
+
+    def test_a_codex_profile_is_not_a_job(self):
+        """-p asks other agents for one answer, and names Codex's configuration profile."""
+        home, rollout = self.write_rollout(GROK_ID)
+        environ = {"CODEX_HOME": str(home)}
+        for pid, option in enumerate(("-p", "--profile"), 11):
+            self.process(pid, "codex", argv=["codex", option, "work"], environ=environ, fds=[rollout])
+            self.assertEqual(agents.find_in_terminal(pid), (pid, ["codex", "resume", GROK_ID]))
 
     def test_a_job_with_a_live_file_is_not_resumed(self):
         home, rollout = self.write_rollout(GROK_ID)
