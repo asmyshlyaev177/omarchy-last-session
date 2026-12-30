@@ -181,12 +181,13 @@ def build_terminal_command(pid: int, cls: str) -> str:
 
 
 def find_agent(top_pid: int) -> tuple[int, list[str]] | None:
-    """The pid of the agent at or under top_pid, and what reopens its conversation in its account."""
+    """The pid of the agent at or under top_pid, and what reopens its conversation with its settings."""
     agent = agents.find_in_terminal(top_pid)
     if agent is None or not is_runnable(agent[1][0]):
         return None
     pid, command = agent
-    return pid, agents.pin_account(command[0], pid) + command
+    settings = agents.pin_settings(command[0], pid)
+    return None if settings is None else (pid, settings + command)
 
 
 def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:

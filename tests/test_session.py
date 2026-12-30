@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr, kitty, proc, relaunch, sandbox, session
+from omarchy_last_session import agents, chromium, config, hypr, kitty, proc, relaunch, sandbox, session
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
@@ -158,6 +158,7 @@ class TerminalWindowsOfOneProcess(StateDirCase):
             mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
             mock.patch.object(proc, "read_arguments", side_effect=argvs.get),
             mock.patch.object(proc, "read_cwd", side_effect=self.CWDS.get),
+            mock.patch.object(agents, "pin_settings", return_value=[]),
             pretend_runnable(),
         ):
             session.save_session()

@@ -437,6 +437,7 @@ class AgentInATerminal(unittest.TestCase):
             mock.patch.object(
                 relaunch.agents, "find_in_terminal", return_value=(77, ["claude", "--resume", "id"])
             ),
+            mock.patch.object(relaunch.agents, "pin_settings", return_value=[]),
             mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
             mock.patch.object(proc, "is_host_process", return_value=True),
             mock.patch.object(relaunch, "is_runnable", return_value=is_installed),

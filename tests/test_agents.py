@@ -7,9 +7,17 @@ from pathlib import Path
 from unittest import mock
 
 from omarchy_last_session import agent_options, agents, conversations, relaunch
+from tests.helpers import FakeProcCase
 
 
 class AgentResume(unittest.TestCase):
+    def setUp(self):
+        # Its settings are the login's here. tests/test_agent_environment.py has the others.
+        for name, value in (("find_process", None), ("pin_settings", [])):
+            patch = mock.patch.object(agents, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def terminal(self, *args):
         return shlex.join(
             [
@@ -394,37 +402,8 @@ CLAUDE_ID = "33333333-3333-4333-8333-333333333333"
 AGY_ID = "44444444-4444-4444-8444-444444444444"
 
 
-class LiveSessions(unittest.TestCase):
+class LiveSessions(FakeProcCase):
     """The session each harness has open, read from /proc and its own state files."""
-
-    def setUp(self):
-        self.root = tempfile.TemporaryDirectory()
-        self.addCleanup(self.root.cleanup)
-        self.proc = Path(self.root.name) / "proc"
-        self.home = Path(self.root.name) / "home"
-        for patch in (
-            mock.patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}),
-            mock.patch.object(agents.proc, "PROC_ROOT", str(self.proc)),
-            mock.patch.object(agents.proc, "is_host_process", return_value=True),
-        ):
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0, argv=()):
-        directory = self.proc / str(pid)
-        (directory / "fd").mkdir(parents=True)
-        (directory / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
-        (directory / "comm").write_text(comm + "\n")
-        (directory / "environ").write_bytes(
-            b"\0".join(f"{k}={v}".encode() for k, v in (environ or {}).items())
-        )
-        (directory / "task" / str(pid)).mkdir(parents=True)
-        (directory / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
-        (directory / "stat").write_text(f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {started_ticks} 0\n")
-        if cwd:
-            (directory / "cwd").symlink_to(cwd)
-        for number, target in enumerate(fds, 3):
-            (directory / "fd" / str(number)).symlink_to(target)
 
     def test_claude_reads_its_process_record(self):
         claude_home = self.home / ".claude"
@@ -669,20 +648,6 @@ class LiveSessions(unittest.TestCase):
         self.process(10, "node", argv=["node", "/usr/bin/codex", "--sandbox", "read-only"], children=[11])
         self.process(11, "codex", argv=["/opt/codex", "--sandbox", "read-only"])
         self.assertEqual(agents.find_in_terminal(10), (10, ["codex", "--sandbox", "read-only"]))
-
-    def test_a_typed_agent_keeps_its_account(self):
-        """Omarchy's own `codex` and `claude` set the directory of the account chosen in its menu."""
-        self.process(10, "foot", children=[11])
-        self.process(11, "bash", children=[12], argv=["bash"])
-        self.process(12, "codex", argv=["codex"], environ={"CODEX_HOME": "/other account"})
-        with mock.patch.object(relaunch, "is_runnable", return_value=True):
-            saved = shlex.split(relaunch.build_terminal_command(10, "foot"))
-        self.assertEqual(saved[-4:], ["bash", "env", "CODEX_HOME=/other account", "codex"])
-
-    def test_an_agent_on_the_account_of_the_login_names_none(self):
-        for pid, environ in ((11, {}), (12, {"CODEX_HOME": str(self.home / ".codex") + "/"})):
-            self.process(pid, "codex", argv=["codex"], environ=environ)
-            self.assertEqual(agents.pin_account("codex", pid), [])
 
     def test_a_codex_profile_is_not_a_job(self):
         """-p asks other agents for one answer, and names Codex's configuration profile."""

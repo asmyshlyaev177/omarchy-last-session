@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stands in for an agent with no conversation yet: it holds no session open, and writes down the
-# options of each start. With ~/.agy-fails there it exits at once, as one asked for a session it lacks does.
-{ printf '%q ' "$@"; echo; } >> "$HOME/.agy-starts"
+# options of each start, and a setting it was given in a variable. With ~/.agy-fails there it exits at once, as one asked for a session it lacks does.
+{ printf '%q ' ${AGY_SANDBOX:+"AGY_SANDBOX=$AGY_SANDBOX"} "$@"; echo; } >> "$HOME/.agy-starts"
 [ -e "$HOME/.agy-fails" ] && exit 1
 sleep 600

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from omarchy_last_session import chromium, config, hypr, notification, proc, relaunch, restore, session
@@ -368,3 +369,36 @@ class RestoreHarness(StateDirCase):
         ):
             restore.restore_session(is_login=is_login)
         return [line for line in sent if not line.startswith("toast ")]
+
+
+class FakeProcCase(unittest.TestCase):
+    """Processes in a /proc of the test's own."""
+
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.proc = Path(self.root.name) / "proc"
+        self.home = Path(self.root.name) / "home"
+        for patch in (
+            mock.patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}),
+            mock.patch.object(proc, "PROC_ROOT", str(self.proc)),
+            mock.patch.object(proc, "is_host_process", return_value=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0, argv=()):
+        directory = self.proc / str(pid)
+        (directory / "fd").mkdir(parents=True)
+        (directory / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
+        (directory / "comm").write_text(comm + "\n")
+        (directory / "environ").write_bytes(
+            b"\0".join(f"{k}={v}".encode() for k, v in (environ or {}).items())
+        )
+        (directory / "task" / str(pid)).mkdir(parents=True)
+        (directory / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
+        (directory / "stat").write_text(f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {started_ticks} 0\n")
+        if cwd:
+            (directory / "cwd").symlink_to(cwd)
+        for number, target in enumerate(fds, 3):
+            (directory / "fd" / str(number)).symlink_to(target)

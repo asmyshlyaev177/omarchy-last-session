@@ -977,7 +977,7 @@ class LiveRestore(unittest.TestCase):
         opened = self.open_uneven_tiles()
         prompt = os.path.join(self.work, "prompt")
         with open(prompt, "w") as f:
-            f.write("agy --mode plan\n")
+            f.write("AGY_SANDBOX=strict agy --mode plan\n")
         starts = os.path.join(c.home, ".agy-starts")
 
         def count_starts():
@@ -995,7 +995,10 @@ class LiveRestore(unittest.TestCase):
 
         saved = self.snapshot("shutdown", "state")
         command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
-        self.assertEqual(shlex.split(command)[-4:], ["bash", "agy", "--mode", "plan"])
+        agent = ["env", "AGY_SANDBOX=strict", "agy", "--mode", "plan"]
+        self.assertEqual(shlex.split(command)[-6:], ["bash", *agent])
+        with open(starts) as f:
+            self.assertEqual([line.split() for line in f], [["AGY_SANDBOX=strict", "--mode", "plan"]] * 2)
         with open(os.path.join(c.home, ".agy-fails"), "w"):
             pass
         self.assertEqual(self.reboot_to_restore_tiles().stderr, "")

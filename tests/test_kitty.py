@@ -15,7 +15,7 @@ import sys
 import unittest
 from unittest import mock
 
-from omarchy_last_session import kitty, proc, relaunch
+from omarchy_last_session import agents, kitty, proc, relaunch
 from tests.helpers import pretend_host_process
 
 
@@ -222,9 +222,10 @@ class AgentInAPane(unittest.TestCase):
         ):
             self.assertEqual(kitty.find_program({"foreground_processes": [{"pid": 77}]}), ([], None))
 
-    def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True):
+    def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True, settings=()):
         reported = {**pane(1, "/repo"), "pid": pid}
         with (
+            mock.patch.object(agents, "pin_settings", return_value=list(settings)),
             mock.patch.object(proc, "is_host_process", return_value=is_host),
             mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
             mock.patch.object(proc, "read_comm", side_effect=comms.get),
@@ -250,8 +251,8 @@ class AgentInAPane(unittest.TestCase):
         self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
 
     def test_an_account_directory_cannot_add_a_line_to_the_session_file(self):
-        with mock.patch.object(proc, "read_environ", return_value={"CODEX_HOME": "/a\nlaunch evil"}):
-            argv = self.render(50, {}, {50: "codex"}, {50: ["codex"]})
+        settings = ("env", "CODEX_HOME=/a\nlaunch evil")
+        argv = self.render(50, {}, {50: "codex"}, {50: ["codex"]}, settings=settings)
         # shlex keeps the $ of the $'...' that kitty reads: tests/integration has the real one.
         self.assertEqual(argv[-2:], ["$CODEX_HOME=/a\\u000alaunch evil", "codex"])
 
