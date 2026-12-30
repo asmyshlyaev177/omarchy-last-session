@@ -223,7 +223,7 @@ def build_program_argv(window: Pane) -> list[str]:
     opens the user's shell in its directory."""
     for process in window.get("foreground_processes") or []:
         argv = read_host_program(process.get("pid"))
-        if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS:
+        if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS and not agents.name_agent(argv):
             return argv if all(is_one_line(arg) for arg in argv) else []
     return build_agent_argv(window.get("pid"))
 

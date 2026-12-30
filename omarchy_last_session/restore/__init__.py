@@ -110,7 +110,7 @@ def restore_windows(windows: list[session.SavedWindow], already_open: dict[str, 
     layout.build_groups(placed)
     layout.name_workspaces(windows)
     layout.place_workspaces_on_monitors(windows)
-    dwindle.restore(windows, placed)
+    dwindle.restore(windows, placed, set(already_open))
     scrolling.restore(windows, placed)
     layout.show_saved_workspaces(windows)
 

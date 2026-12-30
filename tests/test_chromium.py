@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr
+from omarchy_last_session import chromium, config, hypr, proc, session
 from tests.helpers import client, mode_of, pretend_runnable, start_process
 
 
@@ -72,6 +72,32 @@ class NameProfile(ProfileCase):
         self.assertEqual(
             self.name(cmd="brave '--profile-directory=Profile 2'"), "brave --profile-directory=Default"
         )
+
+    def test_hyphens_in_the_profile_and_url_stay_in_their_own_arguments(self):
+        os.makedirs(os.path.join(self.user_data, "my-profile"))
+        for original in ("Default", "my-profile"):
+            with (
+                pretend_runnable(),
+                mock.patch.object(proc, "is_host_process", return_value=True),
+                mock.patch.object(
+                    proc,
+                    "read_cmdline",
+                    return_value=[
+                        "chrome",
+                        "--profile-directory=" + original,
+                        "--app=https://example.org/a-b",
+                    ],
+                ),
+            ):
+                cmd = session.build_saved_command(client("chrome-example.org__a-b-my-profile"), None)
+                self.assertEqual(cmd, "chrome --app=https://example.org/a-b --profile-directory=my-profile")
+        installed = "chrome-" + "a" * 32 + "-my-profile"
+        self.assertEqual(self.name(installed, "chrome"), "chrome --profile-directory=my-profile")
+
+    def test_a_web_app_class_cannot_supply_a_path(self):
+        for name in (".", "..", "../other", "/other", "nested/name"):
+            cmd = "chrome --profile-directory=Default"
+            self.assertEqual(self.name("chrome-example.org__-" + name, cmd), cmd)
 
     def test_a_web_app_reopens_in_the_profile_its_class_names(self):
         cmd = "chrome --app=https://app.hey.com/"

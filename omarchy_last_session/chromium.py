@@ -8,21 +8,12 @@ from __future__ import annotations
 import glob
 import json
 import os
-import re
 import shlex
-import socket
 from typing import Any
 
-from omarchy_last_session import config, files, hypr, log, proc, relaunch, warn
-
-USER_DATA_DIR_FLAG = "--user-data-dir="
-PROFILE_FLAG = "--profile-directory="
-# A directory Chromium names itself, as a web app's class has it.
-NUMBERED_PROFILE = re.compile(r"Profile_[0-9]+")
-# Chromium links this to "<hostname>-<pid>" of the browser that has the profile open, and a
-# crash leaves it behind.
-SINGLETON_LOCK = "SingletonLock"
-LOCK_TARGET = re.compile(r"(?P<host>.+)-(?P<pid>[0-9]+)")
+from omarchy_last_session import config, files, hypr, log, proc, profiles, relaunch, warn
+from omarchy_last_session.profiles import PROFILE_FLAG, USER_DATA_DIR_FLAG, read_lock_pid
+from omarchy_last_session.profiles import SINGLETON_LOCK as SINGLETON_LOCK
 
 
 def prepare_restore(cls: str, cmd: str) -> None:
@@ -53,36 +44,12 @@ def name_profile(cls: str, cmd: str, pid: int) -> str:
     argv = split_command(cmd)
     web_app = relaunch.match_web_app(cls)
     if web_app:
-        profile = find_web_app_profile(web_app["profile"], argv, pid)
+        _, profile = profiles.resolve(cls, web_app, argv, pid)
     else:
         profile = find_open_profile(get_user_data_dir(cls, argv)) if cls in config.CHROMIUM_BROWSERS else None
     if not argv or profile is None:
         return cmd
     return shlex.join([arg for arg in argv if not arg.startswith(PROFILE_FLAG)] + [PROFILE_FLAG + profile])
-
-
-def find_web_app_profile(name: str, argv: list[str], pid: int) -> str | None:
-    """The profile's directory, from the end of the window's class, which has "_" for a space and
-    for itself. The class does not say which browser it is, so the name is looked for in the
-    directory that the window's process has locked, else in those of them all, and counts when only
-    one fits. One found nowhere is taken for Chromium's own if it looks like it."""
-    if "_" not in name:
-        return name
-    flagged = [arg[len(USER_DATA_DIR_FLAG) :] for arg in argv if arg.startswith(USER_DATA_DIR_FLAG)]
-    roots = flagged[-1:] or [
-        os.path.join(config.CONFIG_HOME, path) for path in config.CHROMIUM_BROWSERS.values()
-    ]
-    roots = [root for root in roots if read_lock_pid(root) == pid] or roots
-    paths = [path for root in roots for path in glob.glob(os.path.join(glob.escape(root), "*", ""))]
-    found = {os.path.basename(os.path.dirname(path)) for path in paths}
-    fitting = [directory for directory in found if fold_name(directory) == fold_name(name)]
-    if not fitting and NUMBERED_PROFILE.fullmatch(name):
-        return name.replace("_", " ")
-    return fitting[0] if len(fitting) == 1 else None
-
-
-def fold_name(name: str) -> str:
-    return re.sub(r"\W", "_", name)
 
 
 def find_open_profile(user_data_dir: str | None) -> str | None:
@@ -99,10 +66,9 @@ def find_open_profile(user_data_dir: str | None) -> str | None:
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     # It becomes an argument, and names a directory right under this one.
-    is_name = (
-        isinstance(profile, str) and os.path.basename(profile) == profile and profile not in ("", ".", "..")
+    return (
+        profile if profiles.is_name(profile) and os.path.isdir(os.path.join(user_data_dir, profile)) else None
     )
-    return profile if is_name and os.path.isdir(os.path.join(user_data_dir, profile)) else None
 
 
 def split_command(cmd: str) -> list[str]:
@@ -167,11 +133,3 @@ def find_profile_owner(cls: str, cmd: str) -> int | None:
     argv = relaunch.unflatten_argv(proc.read_cmdline(pid) or [])
     is_same_program = bool(argv) and os.path.basename(argv[0]) == os.path.basename(tokens[0])
     return pid if is_same_program and get_user_data_dir(cls, argv) == user_data_dir else None
-
-
-def read_lock_pid(user_data_dir: str) -> int | None:
-    try:
-        lock = LOCK_TARGET.fullmatch(os.readlink(os.path.join(user_data_dir, SINGLETON_LOCK)))
-    except OSError:
-        return None
-    return int(lock["pid"]) if lock and lock["host"] == socket.gethostname() else None

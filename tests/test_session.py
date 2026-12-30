@@ -1,3 +1,4 @@
+import glob
 import io
 import json
 import os
@@ -6,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from omarchy_last_session import chromium, config, hypr, kitty, proc, sandbox, session
@@ -347,6 +349,39 @@ class PrivateState(StateDirCase):
         self.assertEqual(err, "")
         self.assertEqual(mode_of(self.session), 0o600)
 
+    def test_an_invalid_snapshot_or_window_does_not_end_restore(self):
+        os.mkdir(self.state)
+        for bad in ("[" * 10000, "null", "[]", "42"):
+            Path(self.session).write_text(bad)
+            self.assertEqual(self.load_quietly()[0], [])
+        good = saved_window("notes")
+        self.write_session(
+            [
+                None,
+                {},
+                dict(good, cmd="'"),
+                dict(good, size=[]),
+                dict(good, workspace=None),
+                dict(good, at=["1", 2]),
+                good,
+            ]
+        )
+        self.assertEqual(self.load_quietly()[0], [good])
+
+    def test_restarted_electron_is_separate_and_revocable(self):
+        with (
+            mock.patch.object(proc, "is_host_process", return_value=False),
+            mock.patch.object(sandbox, "build_sandbox_command", return_value=None),
+            mock.patch.object(proc, "is_restarted_electron", return_value=True),
+            mock.patch.object(proc, "read_program", return_value="/bin/true"),
+        ):
+            self.assertEqual(self.save_with([client("notes")]), 0)
+            with mock.patch.dict(config.RESTARTED_ELECTRON, {"notes": "/bin/true"}):
+                self.assertEqual(self.save_with([client("notes")], cmdline=["notes", "secret"]), 1)
+                self.assertEqual(self.read_session(), [])
+                self.assertEqual(self.load_quietly()[0][0]["cmd"], "/bin/true")
+            self.assertEqual(self.load_quietly()[0], [])
+
     def test_a_missing_snapshot_is_not_an_error(self):
         self.assertEqual(self.load_quietly(), ([], ""))
         self.assertEqual(mode_of(self.state), 0o700, "the directory is set up on the first read")
@@ -405,7 +440,8 @@ class KittySessions(StateDirCase):
         return self.read_session()
 
     def path_for(self, pid):
-        return os.path.join(self.dir.name, f"kitty-{pid}.session")
+        paths = glob.glob(os.path.join(self.dir.name, f"kitty-{pid}-*.session"))
+        return paths[0] if paths else os.path.join(self.dir.name, f"kitty-{pid}.session")
 
     def test_the_session_file_is_written_and_named_in_the_command(self):
         saved = self.save_kitty([client("kitty", pid=7)])
@@ -482,6 +518,30 @@ class KittySessions(StateDirCase):
             self.save_kitty([client("kitty", pid=8)])
         self.assertEqual(self.read_session(), before)
         self.assertTrue(os.path.exists(self.path_for(7)))
+
+    def test_a_failed_snapshot_preserves_changed_panes_for_the_same_pid(self):
+        before = self.save_kitty([client("kitty", pid=7)])
+        previous = Path(self.path_for(7))
+        with mock.patch.object(session, "write_session", side_effect=OSError), self.assertRaises(OSError):
+            self.save_kitty([client("kitty", pid=7)], text="new_tab changed\n")
+        self.assertEqual(self.read_session(), before)
+        self.assertEqual(previous.read_text(), self.TEXT)
+
+    def test_cleanup_cannot_escape_a_state_directory_with_brackets(self):
+        root = Path(self.dir.name)
+        state, other = root / "test[1]", root / "test1"
+        state.mkdir()
+        other.mkdir()
+        for directory in (state, other):
+            (directory / "kitty-7.session").touch()
+        (state / "kitty-x.session").mkdir()
+        (state / "kitty-8.session").mkdir()
+        self.use_state_dir(str(state))
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.save_with([]), 0)
+        self.assertFalse((state / "kitty-7.session").exists())
+        self.assertTrue((other / "kitty-7.session").exists())
+        self.assertTrue((state / "kitty-x.session").is_dir())
 
     def test_a_kitty_taken_out_of_the_terminals_table_gets_no_session_file(self):
         """Without the table entry there is no binary to replay the file with,

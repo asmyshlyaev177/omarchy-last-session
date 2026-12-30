@@ -914,6 +914,25 @@ class LiveRestore(unittest.TestCase):
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         self.assert_boxes_match(self.tile_boxes(), before)
 
+    def test_dwindle_rebuilds_two_monitors_independently(self):
+        c = self.comp
+        c.boot(MONITORS)
+        c.lua("hl.config({ dwindle = { force_split = 2 } })")
+        shown = c.shown_workspaces()
+        for monitor in MONITORS:
+            c.dispatch(f"hl.dsp.focus({{ monitor = '{monitor}' }})")
+            for name in ("left", "top", "bottom"):
+                opened = address(c.open_window(f"foot --app-id={monitor}-{name}"))
+                c.dispatch(f"hl.dsp.focus({{ window = {opened} }})")
+        before = self.tile_boxes()
+        places = c.window_places()
+        self.assertEqual({monitor for _, monitor in places.values()}, set(MONITORS))
+        self.snapshot("shutdown", "state")
+        restored = self.reboot_to_restore_tiles("hl.config({ dwindle = { force_split = 1 } })")
+        self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
+        self.assertEqual((c.shown_workspaces(), c.window_places()), (shown, places))
+        self.assert_boxes_match(self.tile_boxes(), before)
+
     def test_eight_dwindle_tiles_come_back_in_their_places_and_sizes(self):
         self.check_eight_tiles_come_back(preserve_split="true")
 

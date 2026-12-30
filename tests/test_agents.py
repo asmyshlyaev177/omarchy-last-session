@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import agents, relaunch
+from omarchy_last_session import agents, conversations, relaunch
 
 
 class AgentResume(unittest.TestCase):
@@ -77,6 +77,28 @@ class AgentResume(unittest.TestCase):
     def test_grok_without_a_known_session_keeps_original_command(self):
         command = self.terminal("grok")
         self.assertEqual(agents.resume_command(command), command)
+
+    def test_a_one_shot_job_does_not_survive_either_wrapper_pass(self):
+        for args in (
+            ("copilot", "--allow-all", "-p", "sample"),
+            ("copilot", "--prompt=sample"),
+            ("grok", "sample"),
+            ("codex", "exec", "sample"),
+            ("claude", "--", "sample"),
+        ):
+            with (
+                self.subTest(args=args),
+                mock.patch.object(agents, "live_session", return_value=None),
+                mock.patch.object(agents.proc, "is_host_process", return_value=True),
+                mock.patch.object(relaunch, "is_replayable", return_value=True),
+                mock.patch.object(
+                    relaunch, "read_relaunch_argv", return_value=shlex.split(self.terminal(*args))
+                ),
+            ):
+                for cls in ("org.omarchy.agent", "work.agent"):
+                    saved = relaunch.build_relaunch_command({"class": cls, "pid": 42})
+                    self.assertNotIn("sample", saved)
+                    self.assertNotIn("sample", agents.resume_command(saved))
 
     def test_a_starting_prompt_is_not_given_again_without_a_session(self):
         for args, kept in (
@@ -228,7 +250,7 @@ class AgentResume(unittest.TestCase):
             ["omarchy-agent", "--inline", "--agent", "claude", "--session", CLAUDE_ID],
         )
         with mock.patch.object(agents, "live_session", return_value=None):
-            self.assertEqual(agents.resume_command(command, pid=42), command)
+            self.assertNotIn("old-id", agents.resume_command(command, pid=42))
 
     def test_the_launcher_is_given_no_session_it_refuses(self):
         """It exits when it gets one for Grok or Copilot, and the window would close."""
@@ -251,7 +273,9 @@ class AgentResume(unittest.TestCase):
             mock.patch.object(agents.proc, "list_children", side_effect=lambda pid: [42] if pid == 1 else []),
             mock.patch.object(agents.proc, "is_host_process", return_value=True),
             mock.patch.object(agents.proc, "read_comm", return_value="codex"),
-            mock.patch.object(agents, "find_codex_rollout", return_value=os.path.join(directory, "rollout")),
+            mock.patch.object(
+                conversations, "find_codex_rollout", return_value=os.path.join(directory, "rollout")
+            ),
         ):
             descriptors = Path(directory) / "42" / "fd"
             descriptors.mkdir(parents=True)
@@ -320,6 +344,7 @@ class LiveSessions(unittest.TestCase):
         self.proc = Path(self.root.name) / "proc"
         self.home = Path(self.root.name) / "home"
         for patch in (
+            mock.patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}),
             mock.patch.object(agents.proc, "PROC_ROOT", str(self.proc)),
             mock.patch.object(agents.proc, "is_host_process", return_value=True),
         ):
@@ -484,6 +509,33 @@ class LiveSessions(unittest.TestCase):
                 self.process(number * 100 + 1, "agent", argv=argv)
                 self.assertIsNone(agents.find_in_terminal(number * 100))
 
+    def test_a_typed_session_option_is_kept_without_the_prompt(self):
+        for pid, name in enumerate(("opencode", "kilo"), 10):
+            self.process(pid, name, argv=[name, "--session", "ses_123", "--prompt", "job"])
+            self.assertEqual(agents.find_in_terminal(pid), (pid, [name, "--session", "ses_123"]))
+            self.assertIsNone(agents.explicit_session(name, ["--session", "../other"]))
+
+    def test_a_typed_agent_does_not_switch_accounts(self):
+        self.process(11, "codex", argv=["codex"], environ={"CODEX_HOME": "/different-account"})
+        self.assertIsNone(agents.find_in_terminal(11))
+
+    def test_a_job_with_a_live_file_is_not_resumed(self):
+        home, rollout = self.write_rollout(GROK_ID)
+        self.process(
+            11, "codex", argv=["codex", "exec", "job"], environ={"CODEX_HOME": str(home)}, fds=[rollout]
+        )
+        self.assertIsNone(agents.find_in_terminal(11))
+
+    def test_a_script_does_not_take_a_tool_session(self):
+        self.process(10, "node", argv=["node", "/bin/copilot"], children=[11])
+        self.process(
+            11,
+            "node",
+            argv=["node", "/bin/copilot", "-p", "job"],
+            fds=[f"/h/session-state/{COPILOT_ID}/inuse.11.hold"],
+        )
+        self.assertEqual(agents.find_in_terminal(10), (10, ["copilot"]))
+
     def test_a_terminal_without_an_agent_has_none(self):
         self.process(10, "foot", children=[11])
         self.process(11, "bash")
@@ -503,12 +555,12 @@ class LiveSessions(unittest.TestCase):
 
     def test_a_process_that_is_gone_has_no_session(self):
         """Between listing it and reading it, at any save."""
-        for agent, finder in agents.LIVE_FINDERS.items():
+        for agent, finder in conversations.LIVE_FINDERS.items():
             with self.subTest(agent), mock.patch.object(agents.proc, "read_comm", return_value=agent):
                 self.assertIsNone(finder(404))
         self.process(11, "agy")
         (self.proc / "11" / "fd" / "3").touch()
-        self.assertIsNone(agents.agy_session(11))
+        self.assertIsNone(conversations.agy_session(11))
 
     def test_a_record_that_is_no_claude_session_is_ignored(self):
         records = self.home / "sessions"
@@ -517,7 +569,7 @@ class LiveSessions(unittest.TestCase):
         for text in ("[]", "{", "{}", json.dumps({"pid": 11, "sessionId": "../../x"})):
             with self.subTest(text):
                 (records / "11.json").write_text(text)
-                self.assertIsNone(agents.claude_session(11))
+                self.assertIsNone(conversations.claude_session(11))
 
     def test_pi_picks_the_session_file_it_created(self):
         folder = self.pi_setup(11, 405)
@@ -593,7 +645,7 @@ class LiveSessions(unittest.TestCase):
         for text in ("", "[]\n", "{}\n", '{"payload": 1}\n', '{"payload": {"source": "cli"}}\n'):
             with self.subTest(text):
                 path.write_text(text)
-                self.assertTrue(agents.is_users_thread(str(path)))
+                self.assertTrue(conversations.is_users_thread(str(path)))
 
     def test_pi_resuming_an_older_session_has_the_one_it_wrote_last(self):
         folder = self.pi_setup(11, 405)
@@ -613,14 +665,21 @@ class LiveSessions(unittest.TestCase):
         self.pi_setup(12, 405)
         self.assertIsNone(agents.live_session("pi", 10))
 
+    def test_staggered_pi_processes_do_not_share_the_only_new_file(self):
+        folder = self.pi_setup(11, 405)
+        self.pi_setup(12, 605)
+        (folder / f"2001-09-09T01-57-00-000Z_{PI_ID}.jsonl").touch()
+        for pid in (11, 12):
+            self.assertIsNone(conversations.pi_session(pid))
+
     def test_pi_in_a_directory_without_sessions_has_none(self):
         self.pi_setup(11, 405).rmdir()
-        self.assertIsNone(agents.pi_session(11))
+        self.assertIsNone(conversations.pi_session(11))
 
     def test_pi_without_a_runtime_directory_has_no_record(self):
         with mock.patch.dict(agents.os.environ):
             agents.os.environ.pop("XDG_RUNTIME_DIR", None)
-            self.assertIsNone(agents.read_pi_record(11))
+            self.assertIsNone(conversations.read_pi_record(11))
 
     def pi_setup(self, pid, started_seconds):
         cwd = Path(self.root.name) / "work"
@@ -664,13 +723,13 @@ class LiveSessions(unittest.TestCase):
             self.assertIsNone(agents.live_session("pi", 10))
             # A record older than the process is an earlier process's with the same pid.
             self.record(11, CLAUDE_ID, 1000000100)
-            self.assertIsNone(agents.read_pi_record(11))
+            self.assertIsNone(conversations.read_pi_record(11))
             # One that is not text, or not a file, is ignored and does not stop the save.
             record = runtime / "omarchy-last-session" / "pi" / "11"
             record.write_bytes(b"\xff\xfe")
-            self.assertIsNone(agents.read_pi_record(11))
+            self.assertIsNone(conversations.read_pi_record(11))
             record.unlink()
             os.mkfifo(record)
-            self.assertIsNone(agents.read_pi_record(11))
+            self.assertIsNone(conversations.read_pi_record(11))
         with mock.patch.dict(agents.os.environ, {"XDG_RUNTIME_DIR": str(Path(self.root.name) / "none")}):
             self.assertIsNone(agents.live_session("pi", 10))

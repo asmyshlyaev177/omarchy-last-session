@@ -54,7 +54,16 @@ def find_candidates(pending: Sequence[SavedWindow], client: hypr.Client) -> list
     if by_class or relaunch.match_web_app(cls):
         return by_class
     program = get_program_name_of(get_client_argv(client))
-    return [i for i, win in enumerate(pending) if program and get_program_name(win.get("cmd", "")) == program]
+    # On the shared runtime a matching binary says nothing about app identity.
+    if program == "electron" or (program.startswith("electron") and program[8:].isdigit()):
+        return []
+    return [
+        i
+        for i, win in enumerate(pending)
+        if program
+        and not relaunch.match_web_app(win["class"])
+        and get_program_name(win.get("cmd", "")) == program
+    ]
 
 
 def is_same_app(cls: str, other: str) -> bool:

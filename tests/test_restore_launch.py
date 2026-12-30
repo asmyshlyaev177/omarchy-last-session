@@ -329,6 +329,18 @@ class LaunchedInParallel(RestoreHarness):
             launch.launch_saved_windows([win], {}, set())
         execute.assert_called_once_with("/bin/omarchy-games-vibes-launch", "{ workspace = '6 silent' }")
 
+    def test_a_launcher_cannot_replace_an_opted_in_electron_program(self):
+        win = dict(saved_window("notes", cmd="/bin/true"), restarted_electron=True)
+        with (
+            mock.patch.dict(config.LAUNCHERS, {"notes": "/bin/false"}),
+            mock.patch.object(launch, "exec_saved_command") as execute,
+        ):
+            launch.launch_saved_windows([win], {}, set())
+            execute.assert_not_called()
+            with mock.patch.dict(config.RESTARTED_ELECTRON, {"notes": "/bin/true"}):
+                launch.launch_saved_windows([win], {}, set())
+            self.assertEqual(execute.call_args.args[0], "/bin/true")
+
     def test_a_launcher_cannot_replace_a_saved_sandbox_command(self):
         """The class is the sandboxed app's own to choose, so it must not pick a host program."""
         for cmd in ("flatpak run com.google.Chrome", "snap run chromium"):

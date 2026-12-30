@@ -11,7 +11,7 @@ import shutil
 import urllib.parse
 from collections.abc import Iterator
 
-from omarchy_last_session import agents, config, hypr, proc, sandbox
+from omarchy_last_session import agents, config, hypr, proc, profiles, sandbox
 
 HOME = os.path.expanduser("~")
 APP_FLAG = "--app="
@@ -26,15 +26,11 @@ HIDDEN_START_FLAGS = ("--no-startup-window", "--keep-alive-for-test")
 WEB_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<name>[^_/]+__.*)-(?P<profile>[^-]+)$")
 # The one it gives a window of an app installed with the Install button, opened
 # with --app-id=<id>: the app's 32-letter id, then the profile directory.
-INSTALLED_APP_CLASS = re.compile(
-    r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-(?P<profile>[^-]+)$"
-)
+INSTALLED_APP_CLASS = re.compile(r"^(?:chrome|chromium|brave|msedge)-(?P<app_id>[a-p]{32})-(?P<profile>.+)$")
 
 # Runs a program, then the shell named first. Both are arguments and never part of the script, so
 # no shell reads a file name as code: fish and sh disagree on a backslash in quotes.
 THEN_PROMPT = '"$@"; exec "$0"'
-# A package's launch script is far shorter; a program is not read to its end.
-MAX_SCRIPT_SIZE = 65536
 
 
 def find_launcher(cls: str) -> str | None:
@@ -49,10 +45,7 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
     # A sandboxed process writes its own command line and picks its own class:
     # replayed on the host, either would run code outside the sandbox.
     if not proc.is_host_process(pid):
-        cmd = sandbox.build_sandbox_command(pid)
-        if cmd is None and proc.is_restarted_electron(pid):
-            cmd = find_own_desktop_command(pid, cls)
-        return cmd
+        return sandbox.build_sandbox_command(pid)
     launcher = find_launcher(cls)
     if launcher:
         return shlex.quote(launcher)
@@ -60,11 +53,14 @@ def build_relaunch_command(client: hypr.Client, session_file: str | None = None)
         return shlex.join([config.TERMINALS[config.KITTY_CLASS][0], config.KITTY_SESSION_FLAG, session_file])
     if cls in config.TERMINALS:
         return build_terminal_command(pid, cls)
-    argv = fit_launch_flags(drop_per_run_args(unflatten_argv(read_relaunch_argv(pid))), cls)
+    argv = drop_per_run_args(unflatten_argv(read_relaunch_argv(pid)))
+    match = match_web_app(cls)
+    app_class = profiles.resolve(cls, match, argv, pid)[0] if match else cls
+    argv = fit_launch_flags(argv, app_class)
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
-    if cls.startswith("org.omarchy.") and cmd:
+    if cmd and (cls.startswith("org.omarchy.") or agents.TITLE_SCRIPT in shlex.split(cmd)):
         if agents.is_installer(shlex.split(cmd)):
             return None
         cmd = agents.resume_command(cmd, pid, client.get("title", ""))
@@ -143,7 +139,7 @@ def build_terminal_command(pid: int, cls: str) -> str:
     was running in that one's directory, else reopen in the shell's."""
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
-    if tui is not None and tui_argv:
+    if tui is not None and tui_argv and not agents.name_agent(tui_argv):
         return build_program_command(pid, cls, tui, tui_argv)
     agent = agents.find_in_terminal(pid)
     if agent is not None and is_runnable(agent[1][0]):
@@ -258,33 +254,22 @@ def find_desktop_command(cls: str) -> str | None:
     return hidden or by_program
 
 
-def find_own_desktop_command(pid: int, cls: str) -> str | None:
-    """What the app menu starts for this class, when that is the program pid runs. The class is the
-    app's to choose, and so is a launcher's, so neither may name another program."""
-    program = proc.read_program(pid)
-    command = find_desktop_command(cls)
-    if program is None or command is None or cls in config.LAUNCHERS:
-        return None
-    return command if does_start(command, program) else None
+def trusted_electron(cls: str) -> str | None:
+    program = config.RESTARTED_ELECTRON.get(cls)
+    if program and os.path.isabs(program) and is_runnable(program):
+        return shlex.quote(program)
+    return None
 
 
-def does_start(command: str, program: str) -> bool:
-    """Whether command runs program, itself or as a script that names its full path."""
-    try:
-        started = shutil.which(shlex.split(command)[0])
-    except (ValueError, IndexError):
-        return False
-    if started is None:
-        return False
-    if os.path.realpath(started) == program:
-        return True
-    try:
-        with open(started, "rb") as f:
-            script = f.read(MAX_SCRIPT_SIZE)
-    except OSError:
-        return False
-    names_it = rb"(?<![\w./-])" + re.escape(os.fsencode(program)) + rb"(?![\w./-])"
-    return script.startswith(b"#!") and re.search(names_it, script) is not None
+def restarted_electron(pid: int, cls: str) -> str | None:
+    command = trusted_electron(cls)
+    if (
+        command
+        and proc.is_restarted_electron(pid)
+        and proc.read_program(pid) == config.RESTARTED_ELECTRON[cls]
+    ):
+        return command
+    return None
 
 
 def iter_desktop_entries() -> Iterator[tuple[str, dict[str, str]]]:

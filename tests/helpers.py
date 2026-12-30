@@ -241,8 +241,6 @@ class StateDirCase(unittest.TestCase):
         self.patch(config, "LAST_SHUTDOWN_FILE", self.copy)
         self.patch(config, "LAST_RESTORE_FILE", self.restored)
         self.patch(config, "RESTORED_INSTANCE_FILE", self.restored_instance)
-        self.patch(config, "KITTY_SESSION_FILE", os.path.join(path, "kitty-{pid}.session"))
-        self.patch(config, "KITTY_SESSION_GLOB", os.path.join(path, "kitty-*.session"))
         self.patch(config, "RESTORE_LOCK_FILE", os.path.join(path, "restore.lock"))
 
     def patch(self, target, name, value):

@@ -313,6 +313,16 @@ class RelaunchCommand(DesktopDirCase):
             cmd = relaunch.build_relaunch_command(client("com.mitchellh.ghostty"))
         self.assertEqual(cmd, "ghostty --working-directory=/etc -e nvim")
 
+    def test_a_configured_tui_cannot_replay_an_agent_job(self):
+        with (
+            mock.patch.object(config, "TUI_PROGRAMS", {"copilot"}),
+            mock.patch.object(proc, "find_descendant", return_value=77),
+            mock.patch.object(proc, "read_cmdline", return_value=["copilot", "-p", "job"]),
+            mock.patch.object(proc, "read_cwd", return_value="/tmp"),
+            mock.patch.object(relaunch.agents, "find_in_terminal", return_value=None),
+        ):
+            self.assertEqual(relaunch.build_terminal_command(42, "foot"), "foot -D /tmp")
+
     def test_a_tui_that_exited_mid_save_falls_back_to_the_shell(self):
         """The process tree is read in several steps. A TUI that exits between
         them leaves no cmdline and no comm to read, and used to crash the save."""
@@ -383,70 +393,29 @@ class SandboxedWindows(DesktopDirCase):
         self.write_desktop("steam.desktop", "[Desktop Entry]\nExec=/usr/bin/steam %U\n")
         self.assertIsNone(self.relaunch("steam", ["/usr/bin/steam"]))
 
-    def test_an_electron_app_that_restarted_itself_comes_back_through_its_desktop_entry(self):
-        """T3 Code did, on a changed network setting, and was missing after the next reboot."""
-        self.write_desktop(
-            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
-        )
-        self.assertEqual(self.relaunch_restarted("exec {program} --ozone-platform=wayland"), "t3code")
-
-    def relaunch_restarted(self, script, starts=None):
-        """With `t3code` on PATH as a script, or as a link to the program named by starts."""
-        program = os.path.join(self.runtime.name, "lib", "t3code")
-        command = os.path.join(self.runtime.name, "bin", "t3code")
+    def test_restarted_electron_requires_an_exact_opt_in(self):
+        cls = "notes"
+        program = os.path.join(self.runtime.name, "notes")
         write_executable(program)
-        write_executable(command)
-        if starts:
-            os.remove(command)
-            os.symlink(os.path.join(self.runtime.name, starts), command)
-        else:
-            Path(command).write_text("#!/bin/sh\n" + script.format(program=program) + "\n")
         with (
             mock.patch.object(proc, "is_restarted_electron", return_value=True),
             mock.patch.object(proc, "read_program", return_value=program),
-            mock.patch.object(relaunch.shutil, "which", side_effect={"t3code": command}.get),
-            mock.patch.object(proc, "read_cmdline", return_value=[program, "--anything", "of-its-own"]),
+            mock.patch.object(relaunch, "find_desktop_command", return_value="untrusted"),
         ):
-            return relaunch.build_relaunch_command(client("com.t3tools.T3Code", pid=2960649))
+            self.assertIsNone(relaunch.restarted_electron(1, cls))
+            with mock.patch.dict(config.RESTARTED_ELECTRON, {cls: program}):
+                self.assertEqual(relaunch.restarted_electron(1, cls), shlex.quote(program))
+                self.assertIsNone(relaunch.restarted_electron(1, "other"))
+                script = program + ".sh"
+                write_executable(script)
+                Path(script).write_text(f"#!/bin/sh\n# {program}\n")
+                config.RESTARTED_ELECTRON[cls] = script
+                self.assertIsNone(relaunch.restarted_electron(1, cls))
 
-    def test_a_restarted_electron_app_cannot_name_another_programs_entry(self):
-        """The class is its own to choose, and it may be confined by Landlock."""
-        self.write_desktop(
-            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
-        )
-        self.assertEqual(self.relaunch_restarted("", starts="lib/t3code"), "t3code")
-        self.assertIsNone(self.relaunch_restarted("", starts="lib/other"))
-        for script in ("exec /usr/bin/other", "exec {program}-other", "exec /opt{program}"):
-            with self.subTest(script):
-                self.assertIsNone(self.relaunch_restarted(script))
-
-    def test_a_restarted_electron_app_cannot_name_a_launcher(self):
-        self.write_desktop(
-            "t3code.desktop", "[Desktop Entry]\nExec=t3code %U\nStartupWMClass=com.t3tools.T3Code\n"
-        )
-        with mock.patch.dict(config.LAUNCHERS, {"com.t3tools.T3Code": "other"}):
-            self.assertIsNone(self.relaunch_restarted("exec {program}"))
-
-    def test_a_restarted_electron_app_whose_entry_cannot_be_read_or_run_is_dropped(self):
-        for command in ("", "'open", "nosuchprogram"):
-            with self.subTest(command):
-                self.assertFalse(relaunch.does_start(command, "/usr/lib/t3code/t3code"))
-        with (
-            mock.patch.object(relaunch.shutil, "which", return_value="/usr/bin/t3code"),
-            mock.patch("builtins.open", side_effect=PermissionError),
-        ):
-            self.assertFalse(relaunch.does_start("t3code", "/usr/lib/t3code/t3code"))
-
-    def test_an_electron_app_that_restarted_itself_without_a_desktop_entry_is_dropped(self):
-        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
-            self.assertIsNone(self.relaunch("com.t3tools.T3Code", ["/usr/lib/t3code/t3code"]))
-
-    def test_a_restarted_app_with_a_flatpak_record_comes_back_through_flatpak(self):
+    def test_a_flatpak_window_with_a_record_stays_in_flatpak(self):
         write_flatpak_instance(self.runtime.name)
-        self.write_desktop("org.gnome.TextEditor.desktop", "[Desktop Entry]\nExec=gnome-text-editor\n")
-        with mock.patch.object(proc, "is_restarted_electron", return_value=True):
-            cmd = self.relaunch("org.gnome.TextEditor", ["gnome-text-editor"])
-        self.assertEqual(cmd, "flatpak run --branch=stable --arch=x86_64 org.gnome.TextEditor")
+        with mock.patch.dict(config.RESTARTED_ELECTRON, {"notes": "/bin/true"}):
+            self.assertTrue(self.relaunch("notes", ["notes"]).startswith("flatpak run "))
 
     def test_a_flatpak_window_with_a_bad_app_id_is_dropped(self):
         info = "[Application]\nname=org.gnome.TextEditor;sh\n\n[Instance]\nbranch=stable\narch=x86_64\n"

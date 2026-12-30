@@ -48,16 +48,23 @@ def launch_saved_windows(windows: list[SavedWindow], origins: hypr.Origins, runn
             continue
         program = pairing.get_program_name(win["cmd"])
         # The class is a sandboxed app's own to choose, so it cannot pick a host program.
-        launcher = None if sandbox.is_sandbox_command(win["cmd"]) else relaunch.find_launcher(win["class"])
+        restarted = win.get("restarted_electron")
+        if restarted and relaunch.trusted_electron(win["class"]) != win["cmd"]:
+            continue
+        launcher = (
+            None
+            if restarted or sandbox.is_sandbox_command(win["cmd"])
+            else relaunch.find_launcher(win["class"])
+        )
         # A launcher may start any browser itself, so every browser still restoring its session goes first.
         for browser in sorted(starting if launcher else starting & {program}):
             starting.remove(browser)
             wait_for_program(browser)
-        if win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
+        if not restarted and win["class"] in config.CHROMIUM_BROWSERS and win["class"] not in running:
             chromium.prepare_restore(win["class"], win["cmd"])
             starting.add(program)
         command = shlex.quote(launcher) if launcher else win["cmd"]
-        if win["class"].startswith("org.omarchy."):
+        if not restarted and agents.TITLE_SCRIPT in shlex.split(command):
             command = agents.resume_command(command)
         exec_saved_command(command, build_exec_rules(win, origins))
         log(f"launched {win['class']} onto workspace {hypr.format_workspace_selector(win['workspace'])}")

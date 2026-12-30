@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import fcntl
 import glob
+import hashlib
 import json
 import os
+import re
 import shlex
 import stat
 import tempfile
 import time
-from typing import NamedTuple, Optional, TextIO, TypedDict
+from typing import Any, NamedTuple, Optional, TextIO, TypedDict, cast
 
 from omarchy_last_session import chromium, config, files, hypr, kitty, log, proc, relaunch, warn
 
@@ -42,6 +44,7 @@ _SavedWindowKeys = TypedDict(
 
 class SavedWindow(_SavedWindowKeys, total=False):
     # Written since 2026-09-26, so a snapshot saved before then has none.
+    restarted_electron: bool
     workspace_shown: bool
     # Written since 2026-10-17, and only for a window in a group.
     group_position: int
@@ -54,13 +57,14 @@ class SavedWindow(_SavedWindowKeys, total=False):
 
 # The checks of what may be replayed (relaunch, proc.is_host_process) the saver applied. Raised
 # whenever they tighten, since a command saved under weaker ones may come from a sandboxed window.
-REPLAY_CHECKS = 2
+REPLAY_CHECKS = 3
 
 
 class Snapshot(TypedDict, total=False):
     saved_at: float
     replay_checks: int
     windows: list[SavedWindow]
+    restarted: list[SavedWindow]
 
 
 class GroupSeat(NamedTuple):
@@ -127,6 +131,13 @@ def snapshot_windows() -> list[SavedWindow]:
     scrolling = hypr.get_scrolling_seats() if any(not c.get("floating") for c in clients) else {}
     layout = hypr.get_monitor_layout()
     sessions = read_kitty_sessions(clients)
+    # A failed snapshot must leave the previous generation of each pane file intact.
+    paths = {
+        pid: os.path.join(
+            config.STATE_DIR, f"kitty-{pid}-{hashlib.sha256(text.encode()).hexdigest()}.session"
+        )
+        for pid, text in sessions.items()
+    }
     windows: list[SavedWindow] = []
     launched: set[int] = set()
     unsaved: set[str] = set()
@@ -135,9 +146,13 @@ def snapshot_windows() -> list[SavedWindow]:
         if pid <= 0:
             continue
         reason = "no replayable launcher"
-        session_file = config.KITTY_SESSION_FILE.format(pid=pid) if pid in sessions else None
+        session_file = paths.get(pid)
+        restarted = False
         try:
             cmd = build_saved_command(client, session_file)
+            if not cmd and client["class"] in config.RESTARTED_ELECTRON:
+                cmd = relaunch.restarted_electron(pid, client["class"])
+                restarted = bool(cmd)
         except UNREADABLE as e:
             # Its type alone: the message can quote the command line.
             cmd, reason = None, f"{type(e).__name__} while reading it"
@@ -156,6 +171,8 @@ def snapshot_windows() -> list[SavedWindow]:
         if once:
             launched.add(pid)
         entry = build_window_entry(client, cmd, spawn, seats.get(client.get("address", "")), layout)
+        if restarted:
+            entry["restarted_electron"] = True
         scrolling_seat = scrolling.get(client.get("address", ""))
         if (
             scrolling_seat is not None
@@ -173,7 +190,7 @@ def snapshot_windows() -> list[SavedWindow]:
         windows.append(entry)
     # Before anything is written: the last snapshot, if it is kept, names the kitty files there now.
     proc.require_compositor()
-    write_kitty_sessions(sessions)
+    write_kitty_sessions({paths[pid]: text for pid, text in sessions.items()})
     _unsaved_named.clear()
     _unsaved_named.update(unsaved)
     return windows
@@ -212,17 +229,24 @@ def read_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
     return texts
 
 
-def write_kitty_sessions(texts: dict[int, str]) -> None:
+def write_kitty_sessions(texts: dict[str, str]) -> None:
     """One file for each."""
-    for pid, text in texts.items():
-        write_private(config.KITTY_SESSION_FILE.format(pid=pid), text)
+    for path, text in texts.items():
+        write_private(path, text)
 
 
 def drop_unused_kitty_sessions(windows: list[SavedWindow]) -> None:
     """The files of instances that are gone, which no saved window's command names."""
-    for path in glob.glob(config.KITTY_SESSION_GLOB):
+    for path in glob.glob(os.path.join(glob.escape(config.STATE_DIR), "kitty-*.session")):
+        if not re.fullmatch(r"kitty-[0-9]+(?:-[a-f0-9]{64})?\.session", os.path.basename(path)):
+            continue
         if not any(shlex.quote(path) in window["cmd"] for window in windows):
-            os.unlink(path)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                warn(f"could not remove old kitty session: {e}")
 
 
 def build_window_entry(
@@ -269,7 +293,13 @@ def find_group_seats(clients: list[hypr.Client]) -> dict[str, GroupSeat]:
 
 
 def write_session(windows: list[SavedWindow]) -> None:
-    snapshot: Snapshot = {"saved_at": time.time(), "replay_checks": REPLAY_CHECKS, "windows": windows}
+    # Older versions accept newer replay stamps. Keep opt-ins out of their launch list.
+    snapshot: Snapshot = {
+        "saved_at": time.time(),
+        "replay_checks": REPLAY_CHECKS,
+        "windows": [w for w in windows if not w.get("restarted_electron")],
+        "restarted": [w for w in windows if w.get("restarted_electron")],
+    }
     write_private(config.SESSION_FILE, json.dumps(snapshot, indent=2))
 
 
@@ -290,22 +320,73 @@ def load_session() -> list[SavedWindow]:
     """The saved windows still worth restoring; empty without a usable snapshot."""
     try:
         with open_private(config.SESSION_FILE) as f:
-            snapshot: Snapshot = json.load(f)
+            raw: object = files.parse_json(f.read())
+            if not isinstance(raw, dict):
+                raise ValueError("expected a snapshot object")
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as e:
         warn(f"could not read {config.SESSION_FILE}: {e}")
         return []
+    snapshot = cast("dict[str, object]", raw)
     if not is_saved_under_current_checks(snapshot):
         warn(
             f"{config.SESSION_FILE} was saved before this version's checks of what may be replayed,"
             " so it is not restored; the next save replaces it"
         )
         return []
-    return [w for w in snapshot.get("windows", []) if w["class"] not in config.EXCLUDE_CLASSES]
+    windows: list[SavedWindow] = []
+    for restarted, entries in ((False, snapshot.get("windows", [])), (True, snapshot.get("restarted", []))):
+        if not isinstance(entries, list):
+            warn("ignoring malformed window list")
+            continue
+        for window in cast("list[SavedWindow]", entries):
+            if not valid_window(window) or window.get("restarted_electron", False) is not restarted:
+                warn("ignoring malformed saved window")
+                continue
+            if restarted and relaunch.trusted_electron(window["class"]) != window["cmd"]:
+                continue
+            if window["class"] not in config.EXCLUDE_CLASSES:
+                windows.append(window)
+    return windows
 
 
-def is_saved_under_current_checks(snapshot: Snapshot) -> bool:
+def valid_window(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    w = cast("dict[str, Any]", value)
+    try:
+        if not isinstance(w["workspace"], dict):
+            return False
+        ws = cast("dict[str, object]", w["workspace"])
+        name = ws.get("name", "")
+        if type(ws.get("id")) is not int or not isinstance(name, str) or "\0" in name:
+            return False
+        name.encode()
+        for key in ("class", "cmd", "title", "monitor_name"):
+            text = w[key] if key in ("class", "cmd") else w.get(key, "")
+            if not isinstance(text, str) or "\0" in text:
+                return False
+            text.encode("utf-8", PATH_ERRORS if key == "cmd" else "strict")
+        if not w["class"] or not shlex.split(w["cmd"]):
+            return False
+        for key in ("at", "size", "monitor_at"):
+            pair = w.get(key, [0, 0]) if key == "monitor_at" else w[key]
+            if not isinstance(pair, list):
+                return False
+            coords = cast("list[object]", pair)
+            if len(coords) != 2 or not all(type(n) is int and abs(n) < 2**32 for n in coords):
+                return False
+        return (
+            all(type(w[key]) is bool for key in ("floating", "pinned", "spawn"))
+            and all(type(w.get(key, 0)) is int for key in ("fullscreen", "group_position", "monitor"))
+            and (w.get("group") is None or type(w["group"]) is int)
+        )
+    except (KeyError, ValueError):
+        return False
+
+
+def is_saved_under_current_checks(snapshot: dict[str, object]) -> bool:
     stamp = snapshot.get("replay_checks")
     # Not isinstance: JSON's true is a bool, which Python counts as an int.
     return type(stamp) is int and stamp >= REPLAY_CHECKS

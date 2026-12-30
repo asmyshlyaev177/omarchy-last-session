@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import NamedTuple, Union
 
-from omarchy_last_session import hypr, log, warn
+from omarchy_last_session import config, hypr, log, warn
 from omarchy_last_session.restore import placement
 from omarchy_last_session.restore.pairing import Pairing
 from omarchy_last_session.session import SavedWindow
@@ -61,7 +61,7 @@ Tree = Union[str, Split]
 Fit = tuple[int, Tree]
 
 
-def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
+def restore(windows: list[SavedWindow], placed: list[Pairing], protected: set[str] | None = None) -> None:
     listed = [ws for ws in hypr.query("workspaces") if ws.get("tiledLayout") == "dwindle"]
     selectors = [hypr.format_workspace_selector(ws) for ws in listed]
     if not selectors:
@@ -71,6 +71,13 @@ def restore(windows: list[SavedWindow], placed: list[Pairing]) -> None:
     for selector in selectors:
         # Focusing a window of a special workspace would open it over the desktop.
         if not selector.startswith("special"):
+            if any(
+                is_tile_on(c, selector)
+                and (address in (protected or ()) or c.get("class") in config.EXCLUDE_CLASSES)
+                for address, c in clients.items()
+            ):
+                log(f"leaving workspace {selector} alone because it contains a protected tile")
+                continue
             saved = [w for w in windows if is_tile_on(w, selector)]
             restore_workspace(selector, saved, placed, clients, options)
 
@@ -107,13 +114,15 @@ def restore_workspace(
     ):
         return
     log(f"splitting workspace {selector} again, as it was saved")
-    rebuild(tree, live)
-    for win, address in pairs:
-        placement.apply_fullscreen(win, hypr.quote_window(address))
-    paired = {address for _, address in pairs}
-    for address, c in live.items():
-        if not paired.intersection([address, *(c.get("grouped") or [])]):
-            placement.apply_fullscreen(c, hypr.quote_window(address))
+    try:
+        rebuild(tree, live)
+    finally:
+        for win, address in pairs:
+            placement.apply_fullscreen(win, hypr.quote_window(address))
+        paired = {address for _, address in pairs}
+        for address, c in live.items():
+            if not paired.intersection([address, *(c.get("grouped") or [])]):
+                placement.apply_fullscreen(c, hypr.quote_window(address))
 
 
 def find_saved_boxes(seats: list[Pairing]) -> dict[str, Box]:
@@ -278,7 +287,13 @@ def rebuild(tree: Split, live: dict[str, hypr.Client]) -> None:
     lines += [set_floating(address, False) for address in others]
     # pcall: one Hyprland rejects must not keep the rest from being set down again.
     calls = ", ".join(f"function() hl.dispatch({line}) end" for line in lines)
-    hypr.eval_lua(f"for _, step in ipairs({{ {calls} }}) do pcall(step) end")
+    try:
+        hypr.eval_lua(f"for _, step in ipairs({{ {calls} }}) do pcall(step) end")
+    finally:
+        retile_lifted(live)
+
+
+def retile_lifted(live: dict[str, hypr.Client]) -> None:
     lifted = [c for c in hypr.query("clients") if c["address"] in live and c.get("floating")]
     for client in lifted:
         warn(f"{client['class']} {client['address']} was left floating; tiling it")

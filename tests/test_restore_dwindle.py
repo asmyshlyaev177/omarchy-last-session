@@ -127,7 +127,7 @@ class BuildTree(unittest.TestCase):
 
 
 class Restore(unittest.TestCase):
-    def restore(self, saved, placed, live, layout="dwindle"):
+    def restore(self, saved, placed, live, layout="dwindle", protected=None):
         """What it asked of Hyprland, for `live` windows mapped in place of the `placed` ones."""
         answers = {"workspaces": [{**WORKSPACE, "tiledLayout": layout}], "clients": live}
         with (
@@ -138,7 +138,7 @@ class Restore(unittest.TestCase):
             mock.patch("sys.stdout", io.StringIO()) as out,
             mock.patch("sys.stderr", io.StringIO()),
         ):
-            dwindle.restore(saved, placed)
+            dwindle.restore(saved, placed, protected)
         self.logged = out.getvalue()
         return [call.args[0] for call in (*eval_lua.call_args_list, *dispatch.call_args_list)]
 
@@ -156,6 +156,23 @@ class Restore(unittest.TestCase):
 
     def pair(self, saved):
         return [(win, win["class"]) for win in saved]
+
+    def test_a_protected_tile_keeps_its_workspace_untouched(self):
+        saved = self.desktop(DESKTOP)
+        live = self.windows(DESKTOP) + self.windows({"other": (200, 200, 100, 100)})
+        self.assertEqual(self.restore(saved, self.pair(saved), live, protected={"other"}), [])
+        with mock.patch.object(dwindle.config, "EXCLUDE_CLASSES", {"other"}):
+            self.assertEqual(self.restore(saved, self.pair(saved), live), [])
+
+    def test_a_timed_out_eval_still_checks_for_lifted_tiles(self):
+        live = {"a": {}, "b": {}}
+        with (
+            mock.patch.object(hypr, "eval_lua", side_effect=TimeoutError),
+            mock.patch.object(dwindle, "retile_lifted") as cleanup,
+            self.assertRaises(TimeoutError),
+        ):
+            dwindle.rebuild(dwindle.Split(0, 1, "a", "b"), live)
+        cleanup.assert_called_once_with(live)
 
     def test_tiles_already_in_place_are_left_alone(self):
         saved = self.desktop(DESKTOP)

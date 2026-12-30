@@ -98,8 +98,6 @@ class Values(ConfigFileCase):
             config.DISABLE_FLAG,
             config.LAST_SHUTDOWN_FILE,
             config.LAST_RESTORE_FILE,
-            config.KITTY_SESSION_FILE,
-            config.KITTY_SESSION_GLOB,
         ):
             self.assertEqual(os.path.dirname(path), config.STATE_DIR, path)
 
@@ -149,6 +147,11 @@ class Tables(ConfigFileCase):
         self.assertEqual(config.RESTORE_FLAGS, {"vivaldi-stable": config.RESTORE_FLAG})
         self.assertIn("vivaldi-stable", config.SESSION_KEEPING_CLASSES)
         self.assertNotIn("brave-browser", config.SESSION_KEEPING_CLASSES)
+
+    def test_restarted_electron_is_an_empty_opt_in_table(self):
+        self.assertEqual(config.RESTARTED_ELECTRON, {})
+        self.reload_with("[restarted-electron]\nNotes = /opt/notes/notes\n")
+        self.assertEqual(config.RESTARTED_ELECTRON, {"Notes": "/opt/notes/notes"})
 
     def test_a_launchers_row_names_the_program_for_a_class(self):
         self.reload_with({"launchers": {"my-app": "my-app-launch"}})

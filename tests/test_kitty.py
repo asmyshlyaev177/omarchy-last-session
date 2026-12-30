@@ -212,6 +212,13 @@ class PaneContents(unittest.TestCase):
 
 
 class AgentInAPane(unittest.TestCase):
+    def test_an_agent_configured_as_a_tui_still_drops_its_job(self):
+        with (
+            mock.patch.object(kitty.config, "TUI_PROGRAMS", {"copilot"}),
+            mock.patch.object(kitty, "read_host_program", return_value=["copilot", "-p", "job"]),
+        ):
+            self.assertEqual(kitty.build_program_argv({"foreground_processes": [{"pid": 77}]}), [])
+
     def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True):
         reported = {**pane(1, "/repo"), "pid": pid}
         with (

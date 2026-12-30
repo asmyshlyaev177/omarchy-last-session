@@ -53,6 +53,15 @@ class PairAcrossAClassShift(unittest.TestCase):
                 saved = [saved_window("chrome-chat.example.com__-Default", ws=2, cmd=self.CHROMIUM)]
                 self.assertIsNone(self.pair(saved, self.client(cls), argv))
 
+    def test_a_shared_runtime_is_not_an_app_identity(self):
+        for binary in ("electron", "electron43"):
+            saved = [saved_window("chat", cmd=f"{binary} /opt/chat")]
+            self.assertIsNone(self.pair(saved, self.client("notes"), [binary, "/opt/notes"]))
+
+    def test_a_browser_cannot_take_a_saved_web_app(self):
+        app = saved_window("chrome-mail.example.com__-Default", cmd=self.CHROMIUM)
+        self.assertIsNone(self.pair([app], self.client("chromium"), ["chromium"]))
+
     def test_an_exact_class_is_preferred_over_a_shared_program(self):
         shifted = saved_window("chromium", ws=1, cmd=self.CHROMIUM)
         exact = saved_window("chromium-browser", ws=8, cmd=self.CHROMIUM)

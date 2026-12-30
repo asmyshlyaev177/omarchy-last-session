@@ -43,10 +43,31 @@ class RestoreSweep(RestoreHarness):
             mock.patch.object(proc, "read_cmdline", return_value=list(argv)),
             mock.patch.object(sweep, "place_arrival"),
         ):
-            return sweep.place_late_windows(placed, pending, {"0xa"}, {})
+            sweep.place_arrivals(placed, [], pending, {"0xa"}, {})
+            return placed
 
     def late_window(self, cls, title=""):
         return {"0xb": {"class": cls, "title": title, "workspace": {"id": 1}, "at": [0, 0], "pid": 77}}
+
+    def test_a_replacement_during_the_sweep_cannot_take_another_electron_apps_place(self):
+        notes = saved_window("notes", ws=4, cmd="electron /opt/notes")
+        chat = saved_window("chat", ws=2, cmd="electron /opt/chat")
+        pending, placed, closed, seen = [chat], [(notes, "0xa")], [], {"0xa"}
+        with (
+            mock.patch.object(sweep.hypr, "get_managed_clients", side_effect=[{}, self.late_window("notes")]),
+            mock.patch.object(proc, "read_cmdline", return_value=["electron", "/opt/notes"]),
+            mock.patch.object(sweep, "place_arrival"),
+        ):
+            for now in (1, 2):
+                sweep.place_arrivals(placed, closed, pending, seen, {}, {}, now, 30)
+        self.assertEqual(placed, [(notes, "0xb")])
+        self.assertEqual(pending, [chat])
+
+    def test_a_grouped_replacement_does_not_take_fullscreen_or_group_state(self):
+        entry = dict(saved_window("notes", ws=4, fullscreen=2), group=1)
+        late = self.late_window("notes")
+        late["0xb"]["grouped"] = ["0xb", "0xc"]
+        self.assertEqual(self.place_late([(entry, "0xa")], [], late), [])
 
     def test_a_late_window_goes_to_the_entry_still_waiting_for_it(self):
         """Not to the one whose window came and was closed."""

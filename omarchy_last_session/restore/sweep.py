@@ -20,32 +20,15 @@ def sweep(
     placed: list[pairing.Pairing] = []
     watched: dict[str, Sighting] = {}
     deadline = time.time() + config.SWEEP_TIMEOUT
+    closed: list[SavedWindow] = []
     while pending:
         time.sleep(1)
         now = time.time()
         if now >= deadline:
             break
-        placed += place_new_arrivals(pending, seen, origins, watched, now, deadline)
-    return place_late_windows(placed, pending, seen, origins), pending
-
-
-def place_late_windows(
-    placed: list[pairing.Pairing], pending: list[SavedWindow], seen: set[str], origins: hypr.Origins
-) -> list[pairing.Pairing]:
-    """A splash screen, a sign-in or an updater can turn up first and close for the app's real
-    window. That one takes the entry over, so it gets the saved place, unless it fits an entry
-    still pending better. Updates pending and seen in place."""
-    clients = hypr.get_managed_clients()
-    gone = [entry for entry, address in placed if address not in clients]
-    kept = [(entry, address) for entry, address in placed if address in clients]
-    late = {address: client for address, client in clients.items() if address not in seen}
-    for entry, address in pairing.pair_arrivals(pending, late, closed=gone):
-        if entry in pending:
-            pending.remove(entry)
-        seen.add(address)
-        place_arrival(entry, address, late[address], origins)
-        kept.append((entry, address))
-    return kept
+        place_arrivals(placed, closed, pending, seen, origins, watched, now, deadline)
+    place_arrivals(placed, closed, pending, seen, origins)
+    return placed, pending
 
 
 @dataclasses.dataclass
@@ -58,28 +41,38 @@ class Sighting:
     is_settled: bool = False
 
 
-def place_new_arrivals(
+def place_arrivals(
+    placed: list[pairing.Pairing],
+    closed: list[SavedWindow],
     pending: list[SavedWindow],
     seen: set[str],
     origins: hypr.Origins,
-    watched: dict[str, Sighting],
-    now: float,
-    deadline: float,
-) -> list[pairing.Pairing]:
-    """One pass over the desktop. Updates pending, seen and watched in place."""
-    in_play = {
+    watched: dict[str, Sighting] | None = None,
+    now: float = 0,
+    deadline: float = 0,
+) -> None:
+    """Reconcile closed splash screens before another app can claim their replacements.
+    The last pass takes arrivals even if their titles have not settled."""
+    clients = hypr.get_managed_clients()
+    closed.extend(entry for entry, address in placed if address not in clients)
+    placed[:] = [(entry, address) for entry, address in placed if address in clients]
+    candidates = [*pending, *closed]
+    ready = {
         address: client
-        for address, client in hypr.get_managed_clients().items()
-        if address not in seen and pairing.find_candidates(pending, client)
+        for address, client in clients.items()
+        if address not in seen
+        and len(client.get("grouped") or []) <= 1
+        and pairing.find_candidates(candidates, client)
     }
-    watch_titles(in_play, watched, now)
-    ready = find_ready_windows(pending, in_play, watched, now, deadline)
-    placed = pairing.pair_arrivals(pending, ready)
-    for entry, address in placed:
-        pending.remove(entry)
+    if watched is not None:
+        watch_titles(ready, watched, now)
+        ready = find_ready_windows(candidates, ready, watched, now, deadline)
+    for entry, address in pairing.pair_arrivals(pending, ready, closed):
+        source = pending if any(entry is w for w in pending) else closed
+        source.pop(next(i for i, w in enumerate(source) if w is entry))
         seen.add(address)
         place_arrival(entry, address, ready[address], origins)
-    return placed
+        placed.append((entry, address))
 
 
 def watch_titles(in_play: dict[str, hypr.Client], watched: dict[str, Sighting], now: float) -> None:
@@ -138,9 +131,7 @@ def group_by_class(clients: dict[str, hypr.Client]) -> dict[str, dict[str, hypr.
 
 
 def place_arrival(entry: SavedWindow, address: str, client: hypr.Client, origins: hypr.Origins) -> None:
-    # Moving one member of a group moves the whole group; a group of one
-    # is still just a window.
-    fixing = len(client.get("grouped") or []) <= 1 and placement.is_out_of_place(entry, client, origins)
+    fixing = placement.is_out_of_place(entry, client, origins)
     log(describe_pairing(entry, address, client, fixing))
     if fixing:
         placement.place_window(entry, address, origins, floating=bool(client.get("floating")))
