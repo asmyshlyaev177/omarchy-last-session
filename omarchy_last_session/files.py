@@ -17,7 +17,8 @@ def open_regular_file(path: str, errors: str = "strict") -> TextIO:
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise OSError(f"{path} is not a regular file")
-    return os.fdopen(fd, encoding="utf-8", errors=errors)
+    # As it is: a line break in a saved argument is not always \n.
+    return os.fdopen(fd, encoding="utf-8", errors=errors, newline="")
 
 
 def parse_json(text: str) -> Any:

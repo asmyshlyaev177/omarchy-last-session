@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from omarchy_last_session import chromium, config, hypr, log, relaunch, sandbox, session, warn
+from omarchy_last_session import chromium, config, hypr, log, relaunch, sandbox, state, warn
 from omarchy_last_session.restore import pairing, placement
 from omarchy_last_session.session import SavedWindow
 
@@ -75,7 +75,7 @@ def exec_saved_command(cmd: str, rules: str) -> bool:
     every user, Hyprland's errors quote the Lua, and exec_cmd logs its command and runs it
     as sh -c's argument."""
     try:
-        path = session.create_private(LAUNCH_PREFIX, LAUNCH_SUFFIX, cmd)
+        path = state.create_private(LAUNCH_PREFIX, LAUNCH_SUFFIX, cmd)
     except OSError as e:
         # Never in the Lua instead: that is the leak the file exists to prevent.
         warn(f"cannot write a launch file in {config.STATE_DIR}, so a window is not launched: {e}")
@@ -98,7 +98,7 @@ def take_launch_file(path: str) -> str:
     is_launch_file = name.startswith(LAUNCH_PREFIX) and name.endswith(LAUNCH_SUFFIX)
     if os.path.dirname(os.path.abspath(path)) != config.STATE_DIR or not is_launch_file:
         raise ValueError(f"{path} is not a launch file")
-    with session.open_private(path, session.PATH_ERRORS) as f:
+    with state.open_private(path, state.PATH_ERRORS) as f:
         command = f.read()
     os.unlink(path)
     return command

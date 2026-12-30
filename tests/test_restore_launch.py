@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import agents, chromium, cli, config, hypr, proc, session
+from omarchy_last_session import agents, chromium, cli, config, hypr, proc, state
 from omarchy_last_session.restore import launch
 from tests.helpers import (
     RestoreHarness,
@@ -80,6 +80,12 @@ class PrivateLaunch(RestoreHarness):
         (name,) = self.state_files() - before
         self.assertEqual(launch.take_launch_file(os.path.join(config.STATE_DIR, name)), SECRET_CMD)
         self.assertEqual(self.state_files(), before)
+
+    def test_a_command_is_launched_with_the_line_breaks_it_has(self):
+        for cmd in ("claude --system-prompt 'a\r\nb'", "x 'a\rb'", "x 'a\nb'"):
+            with self.subTest(cmd):
+                path = state.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, cmd)
+                self.assertEqual(launch.take_launch_file(path), cmd)
 
     def test_the_saved_command_is_in_no_lua_sent_to_hyprland(self):
         self.write_session([saved_window("app", cmd=SECRET_CMD)])
@@ -157,7 +163,7 @@ class PrivateLaunch(RestoreHarness):
     def test_a_launch_file_that_cannot_be_written_skips_the_launch_and_says_so(self):
         self.write_session([saved_window("app", cmd=SECRET_CMD)])
         with (
-            mock.patch.object(launch.session, "create_private", side_effect=PermissionError("read-only")),
+            mock.patch.object(launch.state, "create_private", side_effect=PermissionError("read-only")),
             mock.patch.object(sys, "stderr", io.StringIO()) as err,
         ):
             emitted = self.run_restore([{}])
@@ -190,7 +196,7 @@ class Launcher(StateDirCase):
     file and becomes that command, in place."""
 
     def write_launch(self, cmd):
-        return session.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, cmd)
+        return state.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, cmd)
 
     def test_the_launcher_becomes_the_saved_program_under_the_pid_hyprland_started(self):
         """Hyprland applies a launch's workspace and float rules to the window of the pid it
@@ -236,7 +242,7 @@ class Launcher(StateDirCase):
         """Such as the snapshot itself, which the launcher would otherwise delete."""
         elsewhere = tempfile.TemporaryDirectory()
         self.addCleanup(elsewhere.cleanup)
-        session.write_private(self.session, "[]")
+        state.write_private(self.session, "[]")
         stray = os.path.join(elsewhere.name, "launch.x.cmd")
         with open(stray, "w") as f:
             f.write("/opt/app")

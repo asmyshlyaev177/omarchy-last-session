@@ -11,13 +11,24 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import agents, chromium, config, hypr, kitty, proc, relaunch, sandbox, session
+from omarchy_last_session import (
+    chromium,
+    config,
+    hypr,
+    kitty,
+    proc,
+    relaunch,
+    sandbox,
+    session,
+    state,
+)
 from tests.helpers import (
     BRAVE_BLOB,
     StateDirCase,
     client,
     grouped_clients,
     mode_of,
+    plain_agents,
     pretend_runnable,
     saved_window,
     start_process,
@@ -158,7 +169,7 @@ class TerminalWindowsOfOneProcess(StateDirCase):
             mock.patch.object(proc, "read_cmdline", side_effect=argvs.get),
             mock.patch.object(proc, "read_arguments", side_effect=argvs.get),
             mock.patch.object(proc, "read_cwd", side_effect=self.CWDS.get),
-            mock.patch.object(agents, "pin_settings", return_value=[]),
+            plain_agents(),
             pretend_runnable(),
         ):
             session.save_session()
@@ -172,7 +183,7 @@ class TerminalWindowsOfOneProcess(StateDirCase):
         self.assertEqual(
             saved,
             {
-                1: ["--working-directory=/a", "-e", *prompt, "opencode"],
+                1: ["--working-directory=/a", "-e", *prompt, "opencode", "--standalone"],
                 2: ["--working-directory=/b"],
                 3: ["--working-directory=/c", "-e", "nvim"],
                 4: ["--working-directory=/d"],
@@ -364,12 +375,12 @@ class PrivateState(StateDirCase):
     def test_a_waiting_lock_is_granted_once_its_holder_lets_go(self):
         """The daemon waits for a shutdown snapshot in progress instead of skipping or racing it."""
         path = os.path.join(self.state, "session.json.lock")
-        holder = session.lock_private(path)
-        self.assertIsNone(session.try_lock_private(path))
+        holder = state.lock_private(path)
+        self.assertIsNone(state.try_lock_private(path))
         granted = threading.Event()
 
         def wait_for_lock():
-            os.close(session.lock_private(path))
+            os.close(state.lock_private(path))
             granted.set()
 
         waiter = threading.Thread(target=wait_for_lock)
@@ -486,7 +497,7 @@ class PrivateState(StateDirCase):
 
     def test_a_failed_write_leaves_no_temporary_file_behind(self):
         with self.assertRaises(TypeError):
-            session.write_private(self.session, b"not text")
+            state.write_private(self.session, b"not text")
         self.assertEqual(os.listdir(self.state), [])
 
 

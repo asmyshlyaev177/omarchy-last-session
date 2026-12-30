@@ -7,7 +7,7 @@ import contextlib
 import os
 import signal
 
-from omarchy_last_session import config, hypr, notification, session, warn
+from omarchy_last_session import config, hypr, notification, session, state, warn
 from omarchy_last_session.restore import dwindle, launch, layout, scrolling, sweep
 from omarchy_last_session.restore.pairing import Pairing
 
@@ -19,7 +19,7 @@ TOAST_GLYPH = "\U000f05b2"
 def read_recorded_instance() -> str | None:
     """The signature restore --login last ran under; None when there is none to read."""
     try:
-        with session.open_private(config.RESTORED_INSTANCE_FILE) as f:
+        with state.open_private(config.RESTORED_INSTANCE_FILE) as f:
             return f.read().strip()
     except FileNotFoundError:
         return None
@@ -30,7 +30,7 @@ def read_recorded_instance() -> str | None:
 
 def record_instance(signature: str) -> None:
     try:
-        session.write_private(config.RESTORED_INSTANCE_FILE, signature)
+        state.write_private(config.RESTORED_INSTANCE_FILE, signature)
     except OSError as e:
         warn(f"cannot write {config.RESTORED_INSTANCE_FILE}: {e}")
 
@@ -55,7 +55,7 @@ def restore_session(is_login: bool = False) -> None:
     """One at a time: a second would launch every window again, and claim the login and
     the workspace holds the first holds."""
     try:
-        lock = session.try_lock_private(config.RESTORE_LOCK_FILE)
+        lock = state.try_lock_private(config.RESTORE_LOCK_FILE)
     except OSError as e:
         warn(f"cannot lock {config.RESTORE_LOCK_FILE}, so restore is skipped: {e}")
         return

@@ -17,8 +17,9 @@ from omarchy_last_session import hypr
 PROC_ROOT = "/proc"
 # Has no directory in /proc, so every reader finds nothing for it.
 NO_PROCESS = 0
-# A process in another mount or user namespace sees other files under the same paths.
-HOST_NAMESPACES = ("mnt", "user")
+# A process in another mount or user namespace sees other files under the same paths, and one in
+# another network namespace can be kept to a VPN.
+HOST_NAMESPACES = ("mnt", "net", "user")
 # Confinement /proc shows only as a flag, never its policy: a seccomp filter, and no_new_privs,
 # which Landlock and an unprivileged filter require. Equal flags can hide different policies.
 UNVERIFIABLE_CONFINEMENT = ("NoNewPrivs", "Seccomp")
@@ -59,14 +60,15 @@ def read_cwd(pid: int) -> str | None:
 
 
 def read_environ(pid: int) -> dict[str, str]:
-    """Environment a process was started with; empty for one that is gone."""
+    """Environment a process was started with; empty for one that is gone. Of a name that is there
+    twice the first counts, as for getenv."""
     try:
         with open(f"{PROC_ROOT}/{pid}/environ", "rb") as f:
             raw = f.read()
     except OSError:
         return {}
-    entries = (part.decode("utf-8", "replace").split("=", 1) for part in raw.split(b"\0") if part)
-    return {entry[0]: entry[1] for entry in entries if len(entry) == 2}
+    entries = (os.fsdecode(part).split("=", 1) for part in raw.split(b"\0") if part)
+    return {entry[0]: entry[1] for entry in reversed(list(entries)) if len(entry) == 2}
 
 
 def read_comm(pid: int) -> str | None:

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import config, proc, relaunch
+from omarchy_last_session import agents, config, proc, relaunch
 from tests.helpers import (
     BRAVE_BLOB,
     client,
@@ -193,20 +193,15 @@ class RelaunchCommand(DesktopDirCase):
             ):
                 self.assertIsNone(relaunch.build_relaunch_command(client("org.omarchy.terminal")))
 
-    def test_an_agent_asked_about_the_installer_is_saved(self):
+    def test_an_agent_asked_about_the_installer_does_not_install_one(self):
         for program in (
             ["codex", "Explain omarchy-install-ai-cli"],
             ["bash", "-c", "codex 'Explain omarchy-install-ai-cli'"],
             ["bash", "-c", "codex --prompt omarchy-install-ai-cli"],
             ["bash", "-c", "codex --prompt 'a; omarchy-install-ai-cli crush'"],
         ):
-            argv = ["/usr/bin/foot", "--app-id=org.omarchy.agent", "-e", *program]
-            with (
-                self.subTest(program),
-                pretend_runnable(),
-                mock.patch.object(proc, "read_cmdline", return_value=argv),
-            ):
-                self.assertIsNotNone(relaunch.build_relaunch_command(client("org.omarchy.agent")))
+            with self.subTest(program):
+                self.assertFalse(agents.is_installer(["foot", "--app-id=org.omarchy.agent", "-e", *program]))
 
     def test_a_class_in_launchers_is_saved_by_its_launcher(self):
         with (
@@ -426,7 +421,7 @@ class SandboxedWindows(DesktopDirCase):
 class AgentInATerminal(unittest.TestCase):
     """An agent typed at a prompt, not opened from Omarchy's menu."""
 
-    def relaunch(self, cls, is_installed=True, shell=("bash",)):
+    def relaunch(self, cls, shell=("bash",)):
         with (
             mock.patch.object(proc, "iter_descendants", return_value=[77] if shell else []),
             mock.patch.object(proc, "read_comm", return_value="bash"),
@@ -434,13 +429,10 @@ class AgentInATerminal(unittest.TestCase):
             mock.patch.object(
                 proc, "find_descendant", side_effect=lambda pid, names: 99 if "bash" in names else None
             ),
-            mock.patch.object(
-                relaunch.agents, "find_in_terminal", return_value=(77, ["claude", "--resume", "id"])
-            ),
-            mock.patch.object(relaunch.agents, "pin_settings", return_value=[]),
+            mock.patch.object(relaunch.agents, "find_in_terminal", return_value=77),
+            mock.patch.object(relaunch.agents, "build_start", return_value=["claude", "--resume", "id"]),
             mock.patch.object(proc, "read_cwd", side_effect=lambda pid: f"/cwd/{pid}"),
             mock.patch.object(proc, "is_host_process", return_value=True),
-            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
         ):
             return relaunch.build_relaunch_command(client(cls))
 
@@ -469,9 +461,6 @@ class AgentInATerminal(unittest.TestCase):
         plain = "foot -D /cwd/77 claude --resume id"
         self.assertEqual(self.relaunch("foot", shell=()), plain)
         self.assertEqual(self.relaunch("foot", shell=("bash", "-c", "claude; read")), plain)
-
-    def test_one_that_is_not_on_path_leaves_the_shell(self):
-        self.assertEqual(self.relaunch("foot", is_installed=False), "foot -D /cwd/99")
 
 
 class TuiAtAPrompt(unittest.TestCase):

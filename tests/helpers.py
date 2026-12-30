@@ -21,7 +21,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from omarchy_last_session import chromium, config, hypr, notification, proc, relaunch, restore, session
+from omarchy_last_session import (
+    agent_environment,
+    agent_start,
+    chromium,
+    config,
+    conversations,
+    hypr,
+    notification,
+    proc,
+    relaunch,
+    restore,
+    session,
+)
 from omarchy_last_session.restore import launch, layout
 
 # Brave's real command line, as Chromium reports it: one argument holding the
@@ -164,10 +176,10 @@ def start_process(test, cmdline="cat", ignore_term=False):
     return process
 
 
-def write_executable(path):
+def write_executable(path, script=""):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        f.write("#!/bin/sh\n")
+        f.write("#!/bin/sh\n" + script)
     os.chmod(path, 0o755)
 
 
@@ -371,6 +383,21 @@ class RestoreHarness(StateDirCase):
         return [line for line in sent if not line.startswith("toast ")]
 
 
+@contextlib.contextmanager
+def plain_agents(settings=()):
+    """What starts an agent again as its settings and command line alone, for tests of what is around
+    it. tests/test_agent_environment.py has the whole."""
+    with (
+        mock.patch.object(
+            agent_start, "build_command", side_effect=lambda agent, _: [*agent.settings, *agent.program[1:]]
+        ),
+        mock.patch.object(agent_environment, "read_settings", return_value=list(settings)),
+        mock.patch.object(proc, "read_program", return_value="/usr/bin/agent"),
+        mock.patch.object(conversations, "iter_processes", return_value=[]),
+    ):
+        yield
+
+
 class FakeProcCase(unittest.TestCase):
     """Processes in a /proc of the test's own."""
 
@@ -387,7 +414,19 @@ class FakeProcCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def process(self, pid, comm, fds=(), environ=None, children=(), cwd=None, started_ticks=0, argv=()):
+    def process(
+        self,
+        pid,
+        comm,
+        fds=(),
+        environ=None,
+        children=(),
+        cwd=None,
+        started_ticks=0,
+        argv=(),
+        exe=None,
+        parent=0,
+    ):
         directory = self.proc / str(pid)
         (directory / "fd").mkdir(parents=True)
         (directory / "cmdline").write_bytes(b"".join(arg.encode() + b"\0" for arg in argv))
@@ -397,7 +436,11 @@ class FakeProcCase(unittest.TestCase):
         )
         (directory / "task" / str(pid)).mkdir(parents=True)
         (directory / "task" / str(pid) / "children").write_text(" ".join(map(str, children)))
-        (directory / "stat").write_text(f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {started_ticks} 0\n")
+        # A session leader on a tty of its own, as what a terminal runs is.
+        (directory / "stat").write_text(
+            f"{pid} ({comm}) S {parent} 0 {pid} 34816 " + " ".join(["0"] * 14) + f" {started_ticks} 0\n"
+        )
+        (directory / "exe").symlink_to(exe or "/usr/bin/" + os.path.basename(argv[0] if argv else comm))
         if cwd:
             (directory / "cwd").symlink_to(cwd)
         for number, target in enumerate(fds, 3):

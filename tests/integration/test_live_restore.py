@@ -165,6 +165,12 @@ class Compositor:
         # Hyprland's socket path is the runtime dir plus a 60-character
         # instance signature, and a Unix socket path holds 107 bytes.
         self.runtime_dir = tempfile.mkdtemp(prefix="ols", dir="/tmp")
+        # A script of an agent's name that no package installed is taken for a wrapper of it.
+        self.packages = os.path.join(self.home, "node_modules", ".bin")
+        os.makedirs(self.packages, exist_ok=True)
+        shutil.copy(os.path.join(HERE, "bin", "agy"), self.packages)
+        # What the next login sets, as a user's session environment can.
+        self.login = {}
         self.parent = None
         self.hypr = None
         self.env = None
@@ -181,7 +187,7 @@ class Compositor:
             XDG_RUNTIME_DIR=self.runtime_dir,
             XDG_CONFIG_HOME=os.path.join(self.home, ".config"),
             XDG_STATE_HOME=os.path.join(self.home, ".local", "state"),
-            PATH=os.path.join(HERE, "bin") + ":" + env.get("PATH", "/usr/bin"),
+            PATH=":".join((self.packages, os.path.join(HERE, "bin"), env.get("PATH", "/usr/bin"))),
             FLATPAK_USER_DIR=FLATPAK_USER_DIR,
         )
         return env
@@ -232,6 +238,7 @@ class Compositor:
         shutil.rmtree(os.path.join(self.runtime_dir, "hypr"), ignore_errors=True)
         env = dict(
             self._base_env(),
+            **self.login,
             **backend,
             HYPRLAND_NO_SD_NOTIFY="1",
             HYPRLAND_NO_SD_VARS="1",
@@ -989,16 +996,19 @@ class LiveRestore(unittest.TestCase):
         wait_for(lambda: os.path.exists(starts), "the agent to start")
         before = self.tile_boxes()
         self.snapshot("shutdown", "state")
+        # The next login has other settings for it, which it must not come back with.
+        c.login = {"AGY_SANDBOX": "off", "AGY_NEW_PERMISSION": "all"}
         self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
         self.assertEqual(count_starts(), 2)
         self.assert_boxes_match(self.tile_boxes(), before)
 
         saved = self.snapshot("shutdown", "state")
         command = next(w["cmd"] for w in saved["windows"] if w["class"] == "foot")
-        agent = ["env", "AGY_SANDBOX=strict", "agy", "--mode", "plan"]
-        self.assertEqual(shlex.split(command)[-6:], ["bash", *agent])
+        self.assertEqual(shlex.split(command)[-3:], ["--no-server", "--mode", "plan"])
         with open(starts) as f:
-            self.assertEqual([line.split() for line in f], [["AGY_SANDBOX=strict", "--mode", "plan"]] * 2)
+            typed, restored = (line.split() for line in f)
+        self.assertEqual(typed, ["AGY_SANDBOX=strict", "--mode", "plan"])
+        self.assertEqual(restored, ["AGY_SANDBOX=strict", "--no-server", "--mode", "plan"])
         with open(os.path.join(c.home, ".agy-fails"), "w"):
             pass
         self.assertEqual(self.reboot_to_restore_tiles().stderr, "")
@@ -1747,7 +1757,7 @@ class LiveRestore(unittest.TestCase):
         given = subprocess.run(
             ["bash", "-c", f"printf '%q ' {options}"], capture_output=True, text=True
         ).stdout
-        self.assertEqual(pathlib.Path(starts).read_text().splitlines(), [given] * 2)
+        self.assertEqual(pathlib.Path(starts).read_text().splitlines(), [given, "--no-server " + given])
         self.assertEqual(kitty_directories(c.kitten(live[0]["pid"], "ls")), before)
 
     def test_an_agent_in_one_window_of_a_shared_terminal_comes_back_once(self):
@@ -1776,7 +1786,9 @@ class LiveRestore(unittest.TestCase):
         restored = c.run_script("restore", os.path.join(self.work, "state"), options=("--login",))
         self.assertEqual(restored.stderr, "", restored.stdout + c.log_tail("hyprland"))
         wait_for(lambda: len(pathlib.Path(starts).read_text().splitlines()) == 2, "the agent to start again")
-        self.assertEqual(pathlib.Path(starts).read_text().split(), ["--mode", "plan"] * 2)
+        self.assertEqual(
+            pathlib.Path(starts).read_text().splitlines(), ["--mode plan ", "--no-server --mode plan "]
+        )
         self.assertEqual(commands(self.snapshot("save", "state")), before)
 
     def test_a_session_from_two_monitors_comes_back_on_one(self):

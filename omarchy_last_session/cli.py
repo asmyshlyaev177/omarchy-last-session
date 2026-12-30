@@ -35,7 +35,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import cast
 
-from omarchy_last_session import config, hypr, log, restore, session, warn
+from omarchy_last_session import agent_start, config, hypr, log, restore, session, state, warn
 from omarchy_last_session.restore import launch
 
 # Omarchy's own: opens the user's editor and shows a toast, as the Config menu entries do.
@@ -55,7 +55,7 @@ LOGIN_OPTION = "--login"
 
 @contextmanager
 def snapshot_lock() -> Generator[None, None, None]:
-    fd = session.lock_private(config.SESSION_FILE + ".lock")
+    fd = state.lock_private(config.SESSION_FILE + ".lock")
     try:
         yield
     finally:
@@ -65,7 +65,7 @@ def snapshot_lock() -> Generator[None, None, None]:
 def set_shutdown_snapshot_guard(signature: str) -> None:
     path = config.SESSION_FILE + ".shutdown"
     if signature:
-        session.write_private(path, signature)
+        state.write_private(path, signature)
     else:
         try:
             os.unlink(path)
@@ -80,7 +80,7 @@ def shutdown_snapshot_is_guarded() -> bool:
     if not signature:
         return False
     try:
-        with session.open_private(config.SESSION_FILE + ".shutdown") as guard:
+        with state.open_private(config.SESSION_FILE + ".shutdown") as guard:
             age = time.time() - os.fstat(guard.fileno()).st_mtime
             # A clock set back makes the age negative; saving again is the safe side.
             return guard.read() == signature and 0 <= age < config.SHUTDOWN_GUARD_SECONDS
@@ -319,6 +319,8 @@ COMMANDS: dict[str, Callable[[list[str]], int | None]] = {
     "hyprland": lambda _: run_hyprland(),
     # Not for people: what Hyprland starts for each window restore launches.
     launch.EXEC_COMMAND: run_exec,
+    # Nor this one, which a saved command has for an agent.
+    agent_start.COMMAND: agent_start.run,
 }
 
 

@@ -15,8 +15,8 @@ import sys
 import unittest
 from unittest import mock
 
-from omarchy_last_session import agents, kitty, proc, relaunch
-from tests.helpers import pretend_host_process
+from omarchy_last_session import kitty, proc, relaunch
+from tests.helpers import plain_agents, pretend_host_process
 
 
 def pane(pane_id, cwd="/home/alex", cmdline=("/usr/bin/bash",), title="", named=False, active=False):
@@ -222,20 +222,22 @@ class AgentInAPane(unittest.TestCase):
         ):
             self.assertEqual(kitty.find_program({"foreground_processes": [{"pid": 77}]}), ([], None))
 
-    def render(self, pid, tree, comms, argvs, is_host=True, is_installed=True, settings=()):
+    def render(self, pid, tree, comms, argvs, is_host=True, settings=(), cwd="/repo"):
         reported = {**pane(1, "/repo"), "pid": pid}
         with (
-            mock.patch.object(agents, "pin_settings", return_value=list(settings)),
+            plain_agents(settings),
+            mock.patch.object(proc, "read_cwd", return_value=cwd),
             mock.patch.object(proc, "is_host_process", return_value=is_host),
             mock.patch.object(proc, "list_children", side_effect=lambda pid: tree.get(pid, [])),
             mock.patch.object(proc, "read_comm", side_effect=comms.get),
-            mock.patch.object(relaunch, "is_runnable", return_value=is_installed),
         ):
             return shlex.split(render([tab([reported])], cmdlines=argvs)[-1])
 
     def test_one_typed_at_a_prompt_comes_back_and_leaves_the_prompt(self):
         argv = self.render(50, {50: [51]}, {50: "bash", 51: "opencode"}, {50: ["bash"], 51: ["opencode"]})
-        self.assertEqual(argv[-6:], ["--cwd=/repo", "sh", "-c", relaunch.THEN_PROMPT, "bash", "opencode"])
+        self.assertEqual(
+            argv[-7:], ["--cwd=/repo", "sh", "-c", relaunch.THEN_PROMPT, "bash", "opencode", "--standalone"]
+        )
 
     def test_one_typed_at_a_prompt_a_launcher_opened_leaves_that_prompt(self):
         argv = self.render(
@@ -244,17 +246,17 @@ class AgentInAPane(unittest.TestCase):
             {50: "sh", 51: "fish", 52: "opencode"},
             {50: ["sh", "-c", "cd /repo; fish"], 51: ["fish"], 52: ["opencode"]},
         )
-        self.assertEqual(argv[-5:], ["sh", "-c", relaunch.THEN_PROMPT, "fish", "opencode"])
+        self.assertEqual(argv[-6:], ["sh", "-c", relaunch.THEN_PROMPT, "fish", "opencode", "--standalone"])
 
     def test_one_the_pane_was_opened_with_is_started_directly(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]})
-        self.assertEqual(argv[-2:], ["--cwd=/repo", "opencode"])
+        self.assertEqual(argv[-3:], ["--cwd=/repo", "opencode", "--standalone"])
 
     def test_an_account_directory_cannot_add_a_line_to_the_session_file(self):
-        settings = ("env", "CODEX_HOME=/a\nlaunch evil")
+        settings = ["CODEX_HOME=/a\nlaunch evil"]
         argv = self.render(50, {}, {50: "codex"}, {50: ["codex"]}, settings=settings)
         # shlex keeps the $ of the $'...' that kitty reads: tests/integration has the real one.
-        self.assertEqual(argv[-2:], ["$CODEX_HOME=/a\\u000alaunch evil", "codex"])
+        self.assertEqual(argv[-3:], ["$CODEX_HOME=/a\\u000alaunch evil", "codex", "--no-daemon"])
 
     def test_an_option_comes_back_whatever_is_in_its_value(self):
         for value, written in (
@@ -271,14 +273,10 @@ class AgentInAPane(unittest.TestCase):
         tree, comms = {50: [51]}, {50: "bash", 51: "grok"}
         argvs = {50: ["bash"], 51: ["grok", "--cwd", "project"]}
         for moved_to, pane_argv in (("/repo/project", ["--cwd=/repo/project"]), ("/a\nb", ["--cwd=/repo"])):
-            with self.subTest(moved_to), mock.patch.object(proc, "read_cwd", return_value=moved_to):
-                argv = self.render(50, tree, comms, argvs)
+            with self.subTest(moved_to):
+                argv = self.render(50, tree, comms, argvs, cwd=moved_to)
                 self.assertEqual([arg for arg in argv if arg.startswith("--cwd")], pane_argv)
                 self.assertEqual("grok" in argv, moved_to == "/repo/project")
-
-    def test_one_that_is_not_on_path_leaves_the_prompt(self):
-        argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_installed=False)
-        self.assertEqual(argv[-1], "--cwd=/repo")
 
     def test_a_sandboxed_one_is_not_started_on_the_host(self):
         argv = self.render(50, {}, {50: "opencode"}, {50: ["opencode"]}, is_host=False)

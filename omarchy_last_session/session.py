@@ -2,22 +2,16 @@
 
 from __future__ import annotations
 
-import fcntl
 import glob
 import hashlib
 import json
 import os
 import re
 import shlex
-import stat
-import tempfile
 import time
-from typing import Any, NamedTuple, Optional, TextIO, TypedDict, cast
+from typing import Any, NamedTuple, Optional, TypedDict, cast
 
-from omarchy_last_session import chromium, config, files, hypr, kitty, log, proc, relaunch, warn
-
-# How Python hands over a path that is not UTF-8, which a launch file has to hold.
-PATH_ERRORS = "surrogateescape"
+from omarchy_last_session import chromium, config, files, hypr, kitty, log, proc, relaunch, state, warn
 
 # "class" is a keyword, so the functional form. Every key here has been written
 # since the first release.
@@ -57,7 +51,7 @@ class SavedWindow(_SavedWindowKeys, total=False):
 
 # The checks of what may be replayed (relaunch, proc.is_host_process) the saver applied. Raised
 # whenever they tighten, since a command saved under weaker ones may come from a sandboxed window.
-REPLAY_CHECKS = 5
+REPLAY_CHECKS = 6
 
 
 class Snapshot(TypedDict, total=False):
@@ -235,7 +229,7 @@ def read_kitty_sessions(clients: list[hypr.Client]) -> dict[int, str]:
 def write_kitty_sessions(texts: dict[str, str]) -> None:
     """One file for each."""
     for path, text in texts.items():
-        write_private(path, text)
+        state.write_private(path, text)
 
 
 def drop_unused_kitty_sessions(windows: list[SavedWindow]) -> None:
@@ -303,7 +297,7 @@ def write_session(windows: list[SavedWindow]) -> None:
         "windows": [w for w in windows if not w.get("restarted_electron")],
         "restarted": [w for w in windows if w.get("restarted_electron")],
     }
-    write_private(config.SESSION_FILE, json.dumps(snapshot, indent=2))
+    state.write_private(config.SESSION_FILE, json.dumps(snapshot, indent=2))
 
 
 def keep_restore_copy() -> None:
@@ -315,14 +309,14 @@ def keep_restore_copy() -> None:
 
 
 def copy_session_to(path: str) -> None:
-    with open_private(config.SESSION_FILE) as f:
-        write_private(path, f.read())
+    with state.open_private(config.SESSION_FILE) as f:
+        state.write_private(path, f.read())
 
 
 def load_session() -> list[SavedWindow]:
     """The saved windows still worth restoring; empty without a usable snapshot."""
     try:
-        with open_private(config.SESSION_FILE) as f:
+        with state.open_private(config.SESSION_FILE) as f:
             raw: object = files.parse_json(f.read())
             if not isinstance(raw, dict):
                 raise ValueError("expected a snapshot object")
@@ -370,7 +364,7 @@ def valid_window(value: object) -> bool:
             text = w[key] if key in ("class", "cmd") else w.get(key, "")
             if not isinstance(text, str) or "\0" in text:
                 return False
-            text.encode("utf-8", PATH_ERRORS if key == "cmd" else "strict")
+            text.encode("utf-8", state.PATH_ERRORS if key == "cmd" else "strict")
         if not w["class"] or not shlex.split(w["cmd"]):
             return False
         for key in ("at", "size", "monitor_at"):
@@ -393,73 +387,6 @@ def is_saved_under_current_checks(snapshot: dict[str, object]) -> bool:
     stamp = snapshot.get("replay_checks")
     # Not isinstance: JSON's true is a bool, which Python counts as an int.
     return type(stamp) is int and stamp >= REPLAY_CHECKS
-
-
-# A snapshot holds every window's command line and title, so the directory and
-# its files stay this user's alone whatever the umask, and no symlink in the
-# state directory's place is followed.
-def ensure_private_state_dir() -> None:
-    """Creates the directory 0700, repairing one an older version left open.
-    A symlink or another user's directory is refused."""
-    os.makedirs(config.STATE_DIR, mode=0o700, exist_ok=True)
-    st = os.lstat(config.STATE_DIR)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-        raise PermissionError(f"{config.STATE_DIR} is not a directory owned by this user")
-    if st.st_mode & 0o077:
-        os.chmod(config.STATE_DIR, 0o700)
-
-
-def write_private(path: str, text: str) -> None:
-    """Replaces a state file atomically with one of mode 0600."""
-    ensure_private_state_dir()
-    files.replace_file(path, text, 0o600)
-
-
-def create_private(prefix: str, suffix: str, text: str) -> str:
-    """A new state file of mode 0600, under a name mkstemp makes that no other run holds."""
-    ensure_private_state_dir()
-    fd, path = tempfile.mkstemp(dir=config.STATE_DIR, prefix=prefix, suffix=suffix)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors=PATH_ERRORS) as f:
-            f.write(text)
-    except BaseException:
-        os.unlink(path)
-        raise
-    return path
-
-
-def lock_private(path: str) -> int:
-    """The descriptor holding an exclusive flock on a state file, waiting while another process
-    holds it. Closing it drops the lock, and so does its holder exiting, however it exits."""
-    return flock_private(path, fcntl.LOCK_EX)
-
-
-def try_lock_private(path: str) -> int | None:
-    """As lock_private, but None at once while another process holds the lock."""
-    try:
-        return flock_private(path, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return None
-
-
-def flock_private(path: str, operation: int) -> int:
-    ensure_private_state_dir()
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(fd, operation)
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def open_private(path: str, errors: str = "strict") -> TextIO:
-    """Opens a state file for reading, repairing one left readable by others."""
-    ensure_private_state_dir()
-    f = files.open_regular_file(path, errors)
-    if os.fstat(f.fileno()).st_mode & 0o077:
-        os.fchmod(f.fileno(), 0o600)
-    return f
 
 
 def quit_session_keeping_apps(timeout: float = config.GRACEFUL_QUIT_TIMEOUT) -> set[int]:

@@ -105,6 +105,15 @@ class FindDescendant(unittest.TestCase):
 HOST_NAMESPACES_ALL = proc.HOST_NAMESPACES
 
 
+class ReadEnviron(FakeProc):
+    def test_each_variable_is_the_one_the_program_finds(self):
+        """getenv returns the first of two, and a directory's name can be in any encoding."""
+        self.write(5, "environ", "")
+        with open(os.path.join(self.root.name, "5", "environ"), "wb") as f:
+            f.write(b"A=1\0A=2\0PATH=/caf\xe9:/bin\0nothing\0")
+        self.assertEqual(proc.read_environ(5), {"A": "1", "PATH": os.fsdecode(b"/caf\xe9:/bin")})
+
+
 class ListTerminalSessions(FakeProc):
     def write_stat(self, pid, session, tty, started, comm="zsh"):
         fields = ["S", "1", str(pid), str(session), str(tty), *["0"] * 14, str(started), "0"]
@@ -238,10 +247,14 @@ class IsHostProcess(FakeProc):
         self.assertTrue(self.check(other, other))
 
     def test_another_mount_namespace_is_not(self):
-        self.assertFalse(self.check(theirs={"own_namespaces": ("user",)}))
+        self.assertFalse(self.check(theirs={"own_namespaces": ("net", "user")}))
 
     def test_another_user_namespace_is_not(self):
-        self.assertFalse(self.check(theirs={"own_namespaces": ("mnt",)}))
+        self.assertFalse(self.check(theirs={"own_namespaces": ("mnt", "net")}))
+
+    def test_another_network_namespace_is_not(self):
+        """What was kept to a VPN, or off the network, would have the whole of it."""
+        self.assertFalse(self.check(theirs={"own_namespaces": ("mnt", "user")}))
 
     def test_a_process_that_is_gone_is_not(self):
         self.assertFalse(self.check(theirs=False))
@@ -321,7 +334,7 @@ class IsHostProcess(FakeProc):
         for name, theirs in {
             "seccomp": {"Seccomp": 2},
             "groups": {"Groups": "1000 "},
-            "mount namespace": {"own_namespaces": ("user",)},
+            "mount namespace": {"own_namespaces": ("net", "user")},
             "label": {"labels": {"attr/current": "notes (enforce)"}},
         }.items():
             with self.subTest(name):

@@ -11,7 +11,7 @@ import shutil
 import urllib.parse
 from collections.abc import Iterator
 
-from omarchy_last_session import agents, config, hypr, proc, profiles, sandbox
+from omarchy_last_session import agent_start, agents, config, hypr, proc, profiles, sandbox
 
 HOME = os.path.expanduser("~")
 APP_FLAG = "--app="
@@ -63,11 +63,24 @@ def build_relaunch_command(
     cmd = shlex.join(argv) if argv else ""
     if not is_replayable(cmd):
         cmd = find_desktop_command(cls) or ""
-    if cmd and (cls.startswith("org.omarchy.") or agents.TITLE_SCRIPT in shlex.split(cmd)):
-        if agents.is_installer(shlex.split(cmd)):
-            return None
-        cmd = agents.resume_command(cmd, pid, client.get("title", "")) or ""
+    cmd = fit_agent(cmd, client, window_root) or ""
     return add_restore_flag(cmd, cls) if cmd else None
+
+
+def fit_agent(cmd: str, client: hypr.Client, window_root: int | None) -> str | None:
+    """cmd with the agent its window shows as it runs now, or None when it would start one otherwise."""
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        return cmd  # a desktop entry's own mistake
+    is_omarchys = client.get("class", "").startswith("org.omarchy.") or agents.TITLE_SCRIPT in argv
+    if not argv or (is_omarchys and agents.is_installer(argv)):
+        return None
+    reopened = agents.reopen_window(argv, client["pid"], client.get("title", ""), window_root)
+    # Unchanged, it keeps what quotes a desktop entry has.
+    if reopened is None or reopened == argv:
+        return cmd if reopened else None
+    return shlex.join(reopened)
 
 
 def read_relaunch_argv(pid: int) -> list[str]:
@@ -148,11 +161,11 @@ def find_window_roots(clients: list[hypr.Client]) -> dict[str, int]:
     or splits than windows some are left out, but none comes back twice."""
     windows: dict[int, list[hypr.Client]] = {}
     for client in clients:
-        if client["class"] in config.TERMINALS:
-            windows.setdefault(client["pid"], []).append(client)
+        windows.setdefault(client["pid"], []).append(client)
     roots: dict[str, int] = {}
     for pid, shared in windows.items():
-        if len(shared) < 2:
+        is_terminal = any(client["class"] in config.TERMINALS for client in shared)
+        if len(shared) < 2 or not (is_terminal or proc.list_terminal_sessions(pid)):
             continue
         opened = sorted(shared, key=lambda client: int(client.get("stableId", "0"), 16))
         # A sandboxed one keeps its place in the order, and nothing in it is replayed.
@@ -169,7 +182,7 @@ def build_terminal_command(pid: int, cls: str) -> str:
     was running in that one's directory, else reopen in the shell's."""
     tui = proc.find_descendant(pid, config.TUI_PROGRAMS)
     tui_argv = read_tui_argv(tui) if tui is not None else []
-    if tui is not None and tui_argv and not agents.name_agent(tui_argv):
+    if tui is not None and tui_argv and agents.can_run_again(tui, tui_argv) and not agents.is_tool(tui, pid):
         return build_program_command(pid, cls, tui, tui_argv)
     agent = find_agent(pid)
     if agent is not None:
@@ -181,13 +194,10 @@ def build_terminal_command(pid: int, cls: str) -> str:
 
 
 def find_agent(top_pid: int) -> tuple[int, list[str]] | None:
-    """The pid of the agent at or under top_pid, and what reopens its conversation with its settings."""
-    agent = agents.find_in_terminal(top_pid)
-    if agent is None or not is_runnable(agent[1][0]):
-        return None
-    pid, command = agent
-    settings = agents.pin_settings(command[0], pid)
-    return None if settings is None else (pid, settings + command)
+    """The pid of the agent at or under top_pid, and what starts it again as it runs."""
+    pid = agents.find_in_terminal(top_pid)
+    command = None if pid is None else agents.build_start(pid, agent_start.EXIT)
+    return None if pid is None or command is None else (pid, command)
 
 
 def build_program_command(terminal_pid: int, cls: str, program_pid: int, program: list[str]) -> str:
@@ -211,7 +221,7 @@ def add_prompt(top_pid: int, program_pid: int, program: list[str]) -> list[str]:
             # A launcher's own `sh -c` closes with its program.
             continue
         return ["sh", "-c", THEN_PROMPT, shell, *program]
-    return program
+    return agent_start.with_shell(program)
 
 
 def read_tui_argv(pid: int) -> list[str]:

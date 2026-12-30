@@ -49,7 +49,7 @@ Whatever you added by hand stays: the power menu actions, the lines in your Hypr
 
 Its own state directory, `~/.local/state/omarchy-last-session`, its config file, `~/.config/omarchy/last-session.ini`, written once with the defaults, and one file belonging to another app: before relaunching a Chromium-based browser it sets `profile.exit_type` to `Normal` in each profile's `Preferences`, because Chromium will not restore tabs after what it recorded as a crash. Nothing else in that file changes.
 
-The state directory holds the command line of each window, so a token written into an agent's option, such as inline JSON for `--mcp-config`, is stored there too. Only your user can read those files.
+The state directory holds the command line of each window, so a token written into an agent's option, such as inline JSON for `--mcp-config`, is stored there too. Only your user can read those files. A key in an agent's variable is not stored, only a digest that tells whether the next login has the same one.
 
 ## Let apps save before the power goes
 
@@ -103,7 +103,7 @@ listen_on unix:${XDG_RUNTIME_DIR}/kitty-{kitty_pid}
 
 Use a socket file as above, not an `@` name: a sandboxed app can reach an `@` socket but not this file.
 
-Two pi windows opened in one directory are told apart by an extension that notes each window's session ID in `$XDG_RUNTIME_DIR`. Add it with:
+pi comes back to its conversation with an extension that notes each window's session ID in `$XDG_RUNTIME_DIR`. Without it, pi opens its list of conversations. Add it with:
 
 ```sh
 mkdir -p ~/.pi/agent/extensions
@@ -116,7 +116,15 @@ Delete that link when you remove the plugin.
 
 - Dwindle rebuilds ordinary tiled workspaces from the saved rectangles. Missing tiles give their space to neighbours. Extra and fullscreen tiles are placed last when rebuilding. Group bars and ambiguous splits can affect sizes. A workspace with an excluded tile or a tile already open at login keeps its current layout.
 - Scrolling restores geometry on supported rightward workspaces when all saved tiles reopen and there are no extra tiles. Older snapshots gain Scrolling metadata on the next save.
-- Agent recovery depends on a saved conversation that can be identified. OpenCode and Kilo require an explicit `--session` ID. Recognized Omarchy launches drop the starting prompt. Custom wrappers and programs outside the supported formats may replay their original arguments. Exclude those windows if they run one-off jobs. An agent reopens with the options it was started with, including permission limits and a Codex `--profile`, and with the variables that decide its settings and permissions, such as `COPILOT_HOME`, `CODEX_HOME`, `GROK_SANDBOX` or another `HOME`. If the plugin doesn't know one of the options, or can't keep one of those variables, the agent is not reopened. It can't keep a directory in `/tmp`, a relative path or settings written into the variable itself. In that case a terminal it was typed in opens at a prompt in the same directory, and a window opened from Omarchy stays closed. The same goes for pi installed with npm, which hides its options. Other variables, such as keys, and limits changed while the agent was running, are not kept.
+- Agent recovery depends on a saved conversation that can be identified. After `/new` or a switch to another one, it is the conversation on screen that comes back. When an agent has several open and doesn't show which is on screen, it opens its own list of conversations. pi does so too without its extension, described [above](#what-comes-back). OpenCode and Kilo require an explicit `--session` ID, and come back to that one even after a switch. Recognized Omarchy launches drop the starting prompt. Other programs may replay their original arguments. Exclude those windows if they run one-off jobs. An agent reopens with the options, settings and account it ran with, in the directory it ran in, whatever a later login sets. That covers `HOME`, `XDG_CONFIG_HOME`, and every variable of the agent and its provider, such as `COPILOT_HOME`, `CLAUDE_CONFIG_DIR` or `ANTHROPIC_BASE_URL`, including the ones it did not have. `PATH` and the proxy variables are kept too.
+- When the plugin can't keep all of that, the agent isn't started, and its terminal opens at a prompt in its place, with the reason where the agent was refused at login. That is the case for:
+  - an option the plugin doesn't know, or pi installed with npm, which hides its options.
+  - a key or token in one of those variables that neither the login nor your interactive shell sets to the same value. Keys are compared and never saved.
+  - a settings directory, plugin or other path that is gone at login, such as one in `/tmp`.
+  - an agent on a server that another window started with other settings. OpenCode, Codex, Antigravity and Grok reopen with a server of their own.
+- A window of your own isn't reopened while an agent runs in it that a script, `bash -c` or an editor's command started, since that command would take the settings of the next login. Once the agent has quit, the window comes back with its command, like any other.
+- An agent that isn't in Omarchy's agent menu is a program like any other: its window comes back with the command it was started with, and the settings of that login.
+- Limits changed while the agent was running are not kept.
 - For Codex with a shared app server, add the `thread-id` item as the final item in `[tui].terminal_title` in the account’s Codex config (for example, `terminal_title = ["project-name", "activity", "thread-id"]`).
 - Unsaved in-app state: scrollback, scroll positions, unsaved edits.
 - Electron apps that restart themselves can be omitted. [Enable individual apps](#restarted-electron-apps) only if you trust them.
@@ -237,7 +245,7 @@ The code is the `omarchy_last_session` package; `bin/omarchy-last-session` only 
 | `relaunch` | recovery of a window's relaunch command |
 | `chromium` | what a Chromium-based browser needs before it restores its tabs: the clean-exit mark, and no copy of it running with no window |
 | `profiles` | Chromium web-app profile matching |
-| `agents`, `conversations` | agent launch commands and conversation lookup |
+| `agents`, `agent_start`, `conversations` | which agent a window shows, what starts it again as it ran, and conversation lookup |
 | `kitty` | a kitty instance's tabs and splits, rendered as a session file |
 | `session` | the snapshot file, the daemon's schedule, the graceful quit at shutdown |
 | `restore` | the restore pass |

@@ -225,8 +225,11 @@ def find_program(window: Pane) -> tuple[list[str], str | None]:
     than the pane's. A pane at a prompt is left to kitty, which opens the user's shell in its
     directory."""
     for process in window.get("foreground_processes") or []:
-        argv = read_host_program(process.get("pid"))
-        if argv and os.path.basename(argv[0]) in config.TUI_PROGRAMS and not agents.name_agent(argv):
+        pid = process.get("pid")
+        argv = read_host_program(pid)
+        if pid is None or not argv or os.path.basename(argv[0]) not in config.TUI_PROGRAMS:
+            continue
+        if agents.can_run_again(pid, argv) and not agents.is_tool(pid, window.get("pid", proc.NO_PROCESS)):
             return (argv if all(is_one_line(arg) for arg in argv) else []), None
     return find_agent(window.get("pid"))
 

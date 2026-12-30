@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from omarchy_last_session import config, hypr, proc, session
+from omarchy_last_session import config, hypr, proc, session, state
 from omarchy_last_session.restore import launch
 from tests.helpers import ConfigFileCase
 
@@ -297,7 +297,7 @@ class WhatUsersType(ConfigFileCase):
         for spelling in ("{}/state/", "{}//state", "{}/other/../state"):
             with self.subTest(spelling), tempfile.TemporaryDirectory() as root:
                 self.reload_with({"state_dir": spelling.format(root)})
-                path = session.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, "foot")
+                path = state.create_private(launch.LAUNCH_PREFIX, launch.LAUNCH_SUFFIX, "foot")
                 self.assertEqual(launch.take_launch_file(path), "foot")
 
     def test_an_empty_list_means_none(self):

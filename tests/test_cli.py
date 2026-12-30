@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from omarchy_last_session import cli, config, hypr, log, proc, session
+from omarchy_last_session import cli, config, hypr, log, proc, session, state
 from tests.helpers import ConfigFileCase, StateDirCase, client, mode_of, write_executable
 
 
@@ -84,7 +84,7 @@ class Shutdown(StateDirCase):
                 seen.append(now)
                 return False
 
-        holder = session.lock_private(config.SESSION_FILE + ".lock")
+        holder = state.lock_private(config.SESSION_FILE + ".lock")
         released = []
 
         def release_later():
@@ -120,7 +120,7 @@ class Shutdown(StateDirCase):
 
     def test_a_shutdown_waits_for_one_that_is_still_saving(self):
         """Deciding before it has the lock, it would save over the other's snapshot."""
-        holder = session.lock_private(config.SESSION_FILE + ".lock")
+        holder = state.lock_private(config.SESSION_FILE + ".lock")
 
         def finish_the_first():
             time.sleep(0.3)

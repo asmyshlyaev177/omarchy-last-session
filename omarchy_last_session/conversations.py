@@ -5,27 +5,29 @@ from __future__ import annotations
 import glob
 import os
 import re
-from collections.abc import Iterator
-from datetime import datetime, timezone
+from collections.abc import Collection, Iterator
 from typing import Any, cast
 
-from omarchy_last_session import files, hypr, proc
+from omarchy_last_session import agent_options, files, hypr, proc
 
 CODEX_THREAD = re.compile(rf"({hypr.CODEX_UUID})\.lock")
 # Codex builds without writer locks keep the conversation's rollout file open instead.
 CODEX_ROLLOUT = re.compile(rf"/sessions/\d{{4}}/\d\d/\d\d/rollout-[^/]*-({hypr.CODEX_UUID})\.jsonl")
-
-
 UUID = re.compile(hypr.CODEX_UUID)
 AGY_PRESENCE = re.compile(rf"/antigravity-cli/presence/({hypr.CODEX_UUID})\.lock")
 GROK_EVENTS = re.compile(rf"/sessions/[^/]+/({hypr.CODEX_UUID})/events\.jsonl")
 COPILOT_HOLD = re.compile(rf"/session-state/({hypr.CODEX_UUID})/inuse\.(\d+)\.hold")
-PI_SESSION = re.compile(rf"(\d{{4}}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{{3}}Z)_({hypr.CODEX_UUID})\.jsonl")
+PI_SESSION = re.compile(rf"[^/]*_({hypr.CODEX_UUID})\.jsonl")
+# What a finder says instead of an ID: nothing to resume is on screen, or it is one of several. None
+# is for an agent that does not show it. Only then can the ID it was started with still be right:
+# after /new it is another conversation's (2026-12-30).
+EMPTY, SEVERAL = "", "several"
 
 
-def get_only(sessions: set[str]) -> str | None:
-    """The session, unless there are several to choose from."""
-    return next(iter(sessions)) if len(sessions) == 1 else None
+def get_only(sessions: Collection[str]) -> str | None:
+    if len(sessions) > 1:
+        return SEVERAL
+    return next(iter(sessions), None)
 
 
 def fd_targets(pid: int) -> list[str]:
@@ -43,15 +45,17 @@ def fd_targets(pid: int) -> list[str]:
     return targets
 
 
-def agent_home(pid: int, variable: str, default: str) -> str:
-    return proc.read_environ(pid).get(variable) or os.path.expanduser(default)
+def agent_home(pid: int, variable: str, name: str) -> str:
+    """Where variable says, or the directory of that name in the home the agent has."""
+    environ = proc.read_environ(pid)
+    return environ.get(variable) or os.path.join(environ.get("HOME") or os.path.expanduser("~"), name)
 
 
 def claude_session(pid: int) -> str | None:
     """Claude Code records each interactive process's session under sessions/<pid>.json."""
     if proc.read_comm(pid) != "claude":
         return None
-    home = agent_home(pid, "CLAUDE_CONFIG_DIR", "~/.claude")
+    home = agent_home(pid, "CLAUDE_CONFIG_DIR", ".claude")
     try:
         with files.open_regular_file(os.path.join(home, "sessions", f"{pid}.json")) as f:
             record: Any = files.parse_json(f.read())
@@ -65,7 +69,7 @@ def claude_session(pid: int) -> str | None:
         return None
     # It has an ID before the first message, and resuming one with no transcript fails.
     transcript = os.path.join(glob.escape(home), "projects", "*", f"{session}.jsonl")
-    return session if glob.glob(transcript) else None
+    return session if glob.glob(transcript) else EMPTY
 
 
 def agy_session(pid: int) -> str | None:
@@ -75,60 +79,58 @@ def agy_session(pid: int) -> str | None:
 
 def grok_session(pid: int) -> str | None:
     """Grok keeps the event log of the open session open under its home."""
-    home = agent_home(pid, "GROK_HOME", "~/.grok").rstrip("/") + "/"
+    home = agent_home(pid, "GROK_HOME", ".grok").rstrip("/") + "/"
     matches = map(GROK_EVENTS.search, fd_targets(pid))
     return get_only({m[1] for m in matches if m and m.string.startswith(home)})
 
 
 def copilot_session(pid: int) -> str | None:
-    """Copilot holds session-state/<id>/inuse.<pid>.hold while the session is open."""
-    matches = map(COPILOT_HOLD.search, fd_targets(pid))
-    return get_only({m[1] for m in matches if m and int(m[2]) == pid})
+    """Copilot holds session-state/<id>/inuse.<pid>.hold while the session is open. It has no events
+    before the first message, and then `--resume` does not find it."""
+    matches = [m for m in map(COPILOT_HOLD.search, fd_targets(pid)) if m and int(m[2]) == pid]
+    session = get_only({m[1] for m in matches})
+    if session is None or session == SEVERAL:
+        return session
+    events = os.path.join(os.path.dirname(matches[0].string), "events.jsonl")
+    return session if os.path.exists(events) else EMPTY
 
 
 def pi_session(pid: int) -> str | None:
-    """The session pi's extension recorded for this process, else the session file it created.
-    pi writes <start>_<id>.jsonl under the directory's session folder once a message is sent."""
+    """The session pi's extension recorded for this process. Without it only the files say something,
+    and those written since the start can be another pi's, even of one that has quit since."""
     if proc.read_comm(pid) != "pi":
         return None
-    environ = proc.read_environ(pid)
-    root = environ.get("PI_CODING_AGENT_SESSION_DIR") or os.path.join(
-        environ.get("PI_CODING_AGENT_DIR") or os.path.expanduser("~/.pi/agent"), "sessions"
-    )
+    paths = list_pi_sessions(pid)
     recorded = read_pi_record(pid)
     if recorded is not None:
         # A session with nothing sent yet has no file, and reopens fresh.
-        found = glob.glob(os.path.join(glob.escape(root), "*", f"*_{recorded}.jsonl"))
-        return recorded if found else None
-    cwd = proc.read_cwd(pid)
+        return recorded if recorded in paths else EMPTY
     started = process_start(pid)
-    if not cwd or started is None or other_pi_in(cwd, pid):
-        return None
-    folder = os.path.join(root, "--" + cwd.strip("/").replace("/", "-") + "--")
-    touched: list[tuple[float, float, str]] = []
+    written = {session for session, path in paths.items() if started is None or get_mtime(path) >= started}
+    chosen = agent_options.get_session("pi", (proc.read_arguments(pid) or [])[1:])
+    return None if written <= {chosen} else SEVERAL
+
+
+def list_pi_sessions(pid: int) -> dict[str, str]:
+    """The session files pi can open where it runs, by ID."""
+    args, cwd = (proc.read_arguments(pid) or [])[1:], proc.read_cwd(pid) or ""
+    home = agent_options.get_value(args, "--agent-dir") or agent_home(pid, "PI_CODING_AGENT_DIR", ".pi/agent")
+    given = agent_options.get_value(args, "--session-dir")
+    given = given or proc.read_environ(pid).get("PI_CODING_AGENT_SESSION_DIR")
+    folder = given or os.path.join(home, "sessions", "--" + cwd.strip("/").replace("/", "-") + "--")
+    folder = os.path.join(cwd, folder)
     try:
-        names = os.listdir(folder)
+        matches = [m for m in map(PI_SESSION.fullmatch, os.listdir(folder)) if m]
     except OSError:
-        return None
-    for name in names:
-        match = PI_SESSION.fullmatch(name)
-        if not match:
-            continue
-        try:
-            modified = os.stat(os.path.join(folder, name)).st_mtime
-            created = datetime.strptime(match[1], "%Y-%m-%dT%H-%M-%S-%fZ").replace(tzinfo=timezone.utc)
-        except (OSError, ValueError):
-            continue
-        if modified >= started:
-            touched.append((modified, created.timestamp(), match[2]))
-    if not touched:
-        return None
-    # A session created by this process is its own; another pi in the same
-    # directory could have written any of the others.
-    own = [entry for entry in touched if entry[1] >= started - 2]
-    if len(own) == 1:
-        return own[0][2]
-    return max(touched)[2]
+        return {}
+    return {m[1]: os.path.join(folder, m[0]) for m in matches}
+
+
+def get_mtime(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0
 
 
 def read_pi_record(pid: int) -> str | None:
@@ -147,10 +149,6 @@ def read_pi_record(pid: int) -> str | None:
     except (OSError, ValueError):
         return None
     return session if UUID.fullmatch(session) else None
-
-
-def other_pi_in(cwd: str, pid: int) -> bool:
-    return any(other != pid and proc.read_cwd(other) == cwd for other in iter_processes("pi"))
 
 
 def iter_processes(comm: str) -> Iterator[int]:
@@ -181,7 +179,7 @@ def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
     pid = proc.find_descendant(terminal_pid, {"codex"})
     if pid is None:
         return None
-    home = proc.read_environ(pid).get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    home = agent_home(pid, "CODEX_HOME", ".codex")
     # A terminal title is user-visible text, not sufficient proof on its own.
     # Resolve it against the rollout filenames in this window's account only.
     pattern = os.path.join(glob.escape(home), "sessions", "*", "*", "*", f"rollout-*-{prefix}*.jsonl")
@@ -193,14 +191,15 @@ def codex_thread_from_title(terminal_pid: int | None, title: str) -> str | None:
 
 def codex_session(pid: int) -> str | None:
     """The one conversation a Codex process has open: from its writer locks, else from its
-    rollout files. Left out are sub-agent threads it runs alongside, and a thread with no
-    rollout: Codex locks one before the first message, and resuming it fails."""
+    rollout files. Left out are sub-agent threads it runs alongside. A thread with no rollout has no
+    message yet, and resuming it fails. After /new Codex holds the old one as well."""
     if proc.read_comm(pid) != "codex" or (is_codex_server(pid) and count_codex_clients() > 1):
         return None
-    home = agent_home(pid, "CODEX_HOME", "~/.codex").rstrip("/") + "/"
+    home = agent_home(pid, "CODEX_HOME", ".codex").rstrip("/") + "/"
     locks, rollouts = find_codex_threads(pid, home)
     saved = {thread: rollouts.get(thread) or find_codex_rollout(home, thread) for thread in locks or rollouts}
-    return get_only({thread for thread, path in saved.items() if path and is_users_thread(path)})
+    session = get_only({thread for thread, path in saved.items() if path is None or is_users_thread(path)})
+    return EMPTY if session in saved and saved[session] is None else session
 
 
 def find_codex_threads(pid: int, home: str) -> tuple[set[str], dict[str, str]]:

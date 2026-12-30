@@ -1,6 +1,18 @@
-#!/bin/bash
-# Stands in for an agent with no conversation yet: it holds no session open, and writes down the
-# options of each start, and a setting it was given in a variable. With ~/.agy-fails there it exits at once, as one asked for a session it lacks does.
-{ printf '%q ' ${AGY_SANDBOX:+"AGY_SANDBOX=$AGY_SANDBOX"} "$@"; echo; } >> "$HOME/.agy-starts"
-[ -e "$HOME/.agy-fails" ] && exit 1
-sleep 600
+#!/usr/bin/python3
+"""Stands in for an agent with no conversation yet: it holds no session open, and writes down the
+variables of its own and the options of each start, as bash quotes them. With ~/.agy-fails there it
+exits at once, as one asked for a session it lacks does. It is no shell script, which the plugin
+always takes for a wrapper."""
+
+import os
+import subprocess
+import sys
+import time
+
+quoted = subprocess.run(["bash", "-c", 'printf "%q " "$@"', "_", *sys.argv[1:]], capture_output=True, text=True)
+variables = [f"{name}={value} " for name, value in sorted(os.environ.items()) if name.startswith("AGY_")]
+with open(os.path.expanduser("~/.agy-starts"), "a") as f:
+    f.write("".join(variables) + quoted.stdout + "\n")
+if os.path.exists(os.path.expanduser("~/.agy-fails")):
+    sys.exit(1)
+time.sleep(600)
